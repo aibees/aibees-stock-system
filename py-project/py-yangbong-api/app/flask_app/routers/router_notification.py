@@ -1,7 +1,7 @@
 """
-앱 내 알림함 + 푸시 토큰 등록 — 양봉상회 전용 (sql/yangbong/008)
+앱 내 알림함 + 푸시 토큰 등록 — 양봉상회 (sql/yangbong/008)
 
-notification_bp (url_prefix = /api/v1/notifications), 모두 로그인 필요
+notification_bp (url_prefix = /api/v1/notifications), 모두 로그인 필요 — 경로는 web_shared.routers.router_notification(비밀과 공용)
   GET   ?page=0&size=20       → {items:[…], total, unread_count}
   GET   /unread-count         → {unread_count}
   PATCH /<id>/read            → 읽음
@@ -18,68 +18,16 @@ import logging
 from flask import Blueprint, g, request
 
 from web_shared.auth.decorators import optional_auth
-from web_shared.auth.decorators import require_auth
 from web_shared.http.response import ApiResponse
-from app.services.common.notificationService import NotificationService
+from web_shared.routers.router_notification import create_notification_blueprint
 from stock_shared.dao.devicePushTokenDao import DevicePushTokenDao
 
 logger = logging.getLogger(__name__)
 
-notification_bp = Blueprint("notification", __name__)
+notification_bp = create_notification_blueprint()   # 알림함 읽기는 공용(web_shared)
 notify_bp = Blueprint("notify", __name__)
 
-notificationServiceImpl = NotificationService()
 _tokenDao = DevicePushTokenDao()
-
-MAX_PAGE_SIZE = 50
-
-
-@notification_bp.route("", methods=["GET"])
-@require_auth
-def list_notifications():
-    try:
-        page = max(0, int(request.args.get("page", 0)))
-        size = min(MAX_PAGE_SIZE, max(1, int(request.args.get("size", 20))))
-    except ValueError:
-        return ApiResponse.error("page·size 는 숫자여야 합니다.")
-    try:
-        return ApiResponse.success(notificationServiceImpl.list(g.db, g.current_user_id, page, size))
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"[notification] list: {e}", exc_info=True)
-        return ApiResponse.error("알림을 불러오지 못했어요.", status=500)
-
-
-@notification_bp.route("/unread-count", methods=["GET"])
-@require_auth
-def unread_count():
-    try:
-        return ApiResponse.success({"unread_count": notificationServiceImpl.unread_count(g.db, g.current_user_id)})
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"[notification] unread-count: {e}", exc_info=True)
-        return ApiResponse.error("알림을 불러오지 못했어요.", status=500)
-
-
-@notification_bp.route("/<int:notification_id>/read", methods=["PATCH"])
-@require_auth
-def read_one(notification_id):
-    try:
-        notificationServiceImpl.mark_read(g.db, g.current_user_id, notification_id)
-        return ApiResponse.success(None)
-    except Exception as e:  # noqa: BLE001
-        g.db.rollback()
-        logger.error(f"[notification] read {notification_id}: {e}", exc_info=True)
-        return ApiResponse.error("읽음 처리를 하지 못했어요.", status=500)
-
-
-@notification_bp.route("/read-all", methods=["POST"])
-@require_auth
-def read_all():
-    try:
-        return ApiResponse.success({"updated": notificationServiceImpl.mark_all_read(g.db, g.current_user_id)})
-    except Exception as e:  # noqa: BLE001
-        g.db.rollback()
-        logger.error(f"[notification] read-all: {e}", exc_info=True)
-        return ApiResponse.error("읽음 처리를 하지 못했어요.", status=500)
 
 
 @notify_bp.route("/register", methods=["POST"])

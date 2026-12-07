@@ -2,6 +2,11 @@ import { createApp } from 'vue'
 import App from '@/components/App.vue'
 const app = createApp(App)
 
+// ===== 더블클릭·더블탭 확대 막기(2026-12-04, 모든 화면) =====
+import { blockDoubleTapZoom } from './noZoom.js'
+blockDoubleTapZoom()
+// ============================================
+
 // ===== 레이어 팝업 드래그 디렉티브 =====
 import draggable from './directives/draggable.js'
 app.directive('draggable', draggable)

@@ -1,5 +1,5 @@
 """
-AI 분석 작업 큐·구독자·알림함·재무 캐시 DAO (양봉상회 전용, sql/yangbong/008).
+AI 분석 작업 큐·구독자·알림함·재무 캐시 DAO (양봉·비밀 공용, sql/yangbong/008 · sql/stock/006).
 
 커밋은 호출자(서비스)가 한다. 여기서는 flush 까지만.
 """
@@ -8,7 +8,7 @@ from datetime import datetime
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.mysql import insert
 
-from app.domains.models.stockAiJob import (
+from web_shared.models.stockAiJob import (
     ACTIVE_STATUSES, STATUS_QUEUED, STATUS_RUNNING,
     StockAiJob, StockAiJobSubscriber, StockFinanceSnapshot, UserNotification,
 )

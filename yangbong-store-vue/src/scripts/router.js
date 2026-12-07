@@ -38,6 +38,7 @@ import HoneyCollect from '@/components/Honey/HoneyCollect.vue'
 import HoneyHistory from '@/components/Honey/HoneyHistory.vue'
 import HoneyInvite from '@/components/Honey/HoneyInvite.vue'
 import IssueDetail from '@/components/Issue/IssueDetail.vue'
+import SectorStocks from '@/components/Sector/SectorStocks.vue'
 import TrainingQuizHome from '@/components/Training/TrainingQuizHome.vue'
 import TrainingQuizPlay from '@/components/Training/TrainingQuizPlay.vue'
 import TrainingLesson from '@/components/Training/TrainingLesson.vue'
@@ -131,6 +132,8 @@ const routes = [
     { path: "/honey/history", name: "honey-history", component: HoneyHistory },
     { path: "/honey/invite", name: "honey-invite", component: HoneyInvite },
     { path: "/issue/:ymd(\\d{8})?", name: "issue", component: IssueDetail },
+    // 업종별 종목 리스트(2026-12-04): 홈 > 시장 > 오늘의 업종 순위에서 연다. 비로그인 공개(authPaths.GUEST_PREFIXES)
+    { path: "/sector/:market(KOSPI|KOSDAQ|kospi|kosdaq)/:cd(\\d{4})", name: "sector-stocks", component: SectorStocks },
     {
         path: "/training/glossary",
         name: "training-glossary",
@@ -337,6 +340,8 @@ export const setRouterToApp = async () => {
       // 쿼리만 바뀌는 같은 화면 안의 이동은 읽던 위치를 유지한다.
       scrollBehavior(to, from) {
         if (to.path === from.path) return false;
+        // 홈의 구역 주소(/home#sector-rank 등)는 홈이 데이터를 받은 뒤 직접 그 구역으로 옮긴다(HomeSimple.scrollToHash)
+        if (to.path === '/home' && to.hash) return { top: 0, left: 0 };
         // 트레이닝 장 바로가기는 그 장 제목으로(고정 머리글 높이만큼 띄운다). 없는 장이면 맨 위.
         if (to.name === 'training-chapter' && document.getElementById(`ch-${to.params.chapter}`)) {
             return { el: `#ch-${to.params.chapter}`, top: 84 };

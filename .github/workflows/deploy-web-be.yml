@@ -1,6 +1,6 @@
 # 비밀상회 웹 BE(py-secret-api, 이미지 py-stock-web) 배포 — 홈 서버
 #   main 에 py-secret-api/ 또는 shared/ 가 바뀌어 push 되면 자동 배포, 수동 실행도 가능.
-#   교체 대상: stock-web-flask-app (docker-compose.yml)
+#   교체 대상: stock-web-flask-app · secret-ai-worker(떠 있을 때만, 2026-12-07) (docker-compose.yml)
 #   양봉상회 API·AI 워커는 2026-11-19 py-yangbong-api 로 분리 → deploy-yangbong-be.yml.
 #   (shared/ 는 두 서버가 같이 쓰므로 shared/ 가 바뀌면 두 워크플로가 모두 돈다)
 #
@@ -76,6 +76,8 @@ jobs:
 
           : > "$RUNNER_TEMP/recreated.txt"
           recreate py-secret-api/docker-compose.yml          app       stock-web-flask-app    start
+          # 비밀 AI 워커(2026-12-07) — 같은 이미지. 처음 한 번은 서버에서 손으로 띄운다(sql/stock/006 적용 뒤).
+          recreate py-secret-api/docker-compose.yml          ai-worker secret-ai-worker       skip
 
       - name: 헬스체크
         run: |

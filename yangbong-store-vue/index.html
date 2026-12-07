@@ -6,7 +6,10 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="theme-color" content="#FFFFFF" />
     <script type="text/javascript" src="https://static.nid.naver.com/js/naverLogin_implicit-1.0.3.js" charset="utf-8"></script>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <!-- 확대 막기(2026-12-04): 더블탭·핀치로 화면이 커지지 않게. 앱 웹뷰·안드로이드는 user-scalable=no 로,
+         iOS 사파리는 아래 touch-action: manipulation 이 더블탭 확대를 막는다(사파리는 접근성 때문에 핀치는 허용할 수 있음). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <style>html, body { touch-action: manipulation; -webkit-text-size-adjust: 100%; }</style>
     <!-- 글꼴은 Pretendard 하나(2026-11-17 통일). 외부 CDN 없이 public/fonts/pretendard 에 직접 둔다 — 앱 WebView·느린 망에서도 같은 글꼴.
          예전 로고용 Do Hyeon(Google Fonts)은 더 이상 쓰지 않는다. -->
     <link rel="stylesheet" href="/fonts/pretendard/pretendard.css" />

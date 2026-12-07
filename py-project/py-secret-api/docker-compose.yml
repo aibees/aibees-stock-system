@@ -63,6 +63,46 @@ services:
                 ipv4_address: 172.21.1.4
         restart: unless-stopped
 
+    # 비밀 AI 워커(2026-12-07) — stock.stock_ai_job 큐를 꺼내 AI 분석·재무 지표를 만들고, 요청한 사람에게 알림함+푸시.
+    #   같은 이미지(py-stock-web), 다른 명령. 받는 요청이 없으므로 포트·고정 IP 가 없다.
+    #   **한 개만 띄운다(scale 금지)** — KIS 토큰(1번 사용자 실계좌 키, DB user_detail)을 이 프로세스 하나로 모은다.
+    #   처음 한 번은 서버에서 직접 띄운다:  docker compose -f py-secret-api/docker-compose.yml up -d ai-worker
+    #   그 뒤 배포(deploy-web-be.yml)는 떠 있을 때만 교체한다.
+    #   준비물: sql/stock/006 적용 · ../py-stock-batch/firebase-service-account.json(배치와 같은 FCM 키)
+    ai-worker:
+        image: py-stock-web
+        container_name: secret-ai-worker
+        working_dir: /workdir
+        pull_policy: never
+        command: ["poetry", "run", "python", "-m", "app.workers.ai_job_worker"]
+        env_file:
+            - .env
+        environment:
+            - TZ=Asia/Seoul
+            - ANTHROPIC_ENV_FILE=/workdir/secrets/anthropic.env
+            - FCM_CREDENTIALS_PATH=/workdir/secrets/firebase-service-account.json
+            # 워커는 한 프로세스(스레드 최대 8). 평소 1개, 최대 3개.
+            - DB_POOL_SIZE=1
+            - DB_MAX_OVERFLOW=2
+        volumes:
+            - ./app/config/keys/anthropic.env:/workdir/secrets/anthropic.env:ro
+            - ../py-stock-batch/firebase-service-account.json:/workdir/secrets/firebase-service-account.json:ro
+            # pykis 토큰 캐시(~/.pykis) — 재시작해도 24시간 토큰을 다시 받지 않게(발급 1분 1회 제한)
+            - secret-pykis-cache:/root/.pykis
+        # SIGTERM 뒤 진행 중 AI 호출이 끝나길 기다린다(워커 STOP_GRACE_SECONDS 150)
+        stop_grace_period: 160s
+        logging:
+            driver: json-file
+            options:
+                max-size: "20m"
+                max-file: "5"
+        networks:
+            - aibees
+        restart: unless-stopped
+
 networks:
     aibees:
         external: true
+
+volumes:
+    secret-pykis-cache:

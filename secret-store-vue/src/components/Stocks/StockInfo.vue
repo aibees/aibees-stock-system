@@ -20,8 +20,8 @@
                     <!-- ═══ 종목 요약 헤더: 이름/코드 + (추천 행이 있으면) 현재가·등락·장 상태 ═══ -->
                     <section class="stock-head">
                         <div class="sh-who">
-                            <span class="sh-name">{{ item?.stock_name || inputName }}</span>
-                            <span class="sh-code">{{ inputCode }}</span>
+                            <span class="sh-name">{{ item?.stock_name || stockDetail.name }}</span>
+                            <span class="sh-code">{{ stockDetail.code }}</span>
                         </div>
                         <div v-if="item" class="sh-px">
                             <span class="sh-price">{{ formatNumber(item.close) }}</span>
@@ -51,10 +51,11 @@
                             </button>
                         </div>
                         <div class="ai-result-body compact">
+                            <p v-if="jobErrors.overview" class="ai-job-error">{{ jobErrors.overview }}</p>
                             <div v-if="overviewHtml" class="markdown-body" v-html="overviewHtml" />
-                            <div v-else-if="overviewLoading || overviewRefreshing" class="ai-loading">
+                            <div v-else-if="overviewLoading || overviewRefreshing || isActiveJob(jobs.overview)" class="ai-loading">
                                 <div class="loading-dots"><span></span><span></span><span></span></div>
-                                <span class="loading-label">불러오는 중입니다…</span>
+                                <span class="loading-label">{{ isActiveJob(jobs.overview) ? JOB_WAIT_TEXT : '불러오는 중입니다…' }}</span>
                             </div>
                             <div v-else class="ai-empty">아직 생성된 내용이 없습니다. 새로고침을 눌러주세요.</div>
                         </div>
@@ -101,10 +102,11 @@
                             </button>
                         </div>
                         <div class="ai-result-body compact">
+                            <p v-if="jobErrors.theme" class="ai-job-error">{{ jobErrors.theme }}</p>
                             <div v-if="themeHtml" class="markdown-body" v-html="themeHtml" />
-                            <div v-else-if="themeLoading || themeRefreshing" class="ai-loading">
+                            <div v-else-if="themeLoading || themeRefreshing || isActiveJob(jobs.theme)" class="ai-loading">
                                 <div class="loading-dots"><span></span><span></span><span></span></div>
-                                <span class="loading-label">불러오는 중입니다…</span>
+                                <span class="loading-label">{{ isActiveJob(jobs.theme) ? JOB_WAIT_TEXT : '불러오는 중입니다…' }}</span>
                             </div>
                             <div v-else class="ai-empty">아직 생성된 내용이 없습니다. 새로고침을 눌러주세요.</div>
                         </div>
@@ -114,15 +116,16 @@
                     <section class="ai-result-section">
                         <div class="section-header">
                             <span class="section-title">최근 공시 · 뉴스</span>
-                            <span v-if="news" class="token-info">{{ formatUpdatedAt(news.updated_at) }} 업데이트</span>
+                            <span v-if="isActiveJob(jobs.news)" class="token-info">새 소식 확인 중…</span>
+                            <span v-else-if="news" class="token-info">{{ formatUpdatedAt(news.updated_at) }} 업데이트</span>
                         </div>
                         <div class="ai-result-body compact">
                             <div v-if="newsHtml" class="markdown-body" v-html="newsHtml" />
-                            <div v-else-if="newsLoading" class="ai-loading">
+                            <div v-else-if="newsLoading || isActiveJob(jobs.news)" class="ai-loading">
                                 <div class="loading-dots"><span></span><span></span><span></span></div>
                                 <span class="loading-label">뉴스 확인 중입니다…</span>
                             </div>
-                            <div v-else class="ai-empty">확인된 뉴스가 없습니다.</div>
+                            <div v-else class="ai-empty">{{ jobErrors.news || '확인된 뉴스가 없습니다.' }}</div>
                         </div>
                     </section>
 
@@ -215,10 +218,10 @@
                                     </li>
                                 </ul>
                             </template>
-                            <p v-else-if="finError" class="muted card-empty">
-                                {{ finError }} <button type="button" class="link-btn" @click="loadFin(stockDetail.code, true)">다시 시도</button>
+                            <p v-else-if="finError || jobErrors.finance" class="muted card-empty">
+                                {{ finError || jobErrors.finance }} <button type="button" class="link-btn" @click="loadFin(stockDetail.code, true)">다시 시도</button>
                             </p>
-                            <p v-else class="muted card-empty">불러오는 중입니다…</p>
+                            <p v-else class="muted card-empty">{{ finPending ? '한국투자증권에서 재무 지표를 받는 중이에요…' : '불러오는 중입니다…' }}</p>
                         </section>
 
                         <section class="an-section">
@@ -256,9 +259,10 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onBeforeUnmount } from 'vue';
 import { marked } from 'marked';
 import aibeesApi from '@scripts/aibeesApi.js';
+import { isActiveJob, jobLabel, waitForJob, myActiveJobs } from '@scripts/aiJob.js';
 import { assUserSession } from '@scripts/stores/user-stores';
 import {
     numOrNull, formatNumber as fmtNum, hasValue, changeInfo, fundamentalRows, technicalRows,
@@ -297,23 +301,50 @@ const status = computed(() => {
 const chg = computed(() => (item.value ? changeInfo(item.value) : { cls: 'flat', text: '' }));
 const cond = computed(() => (item.value ? conditionCount(item.value) : { pass: 0, total: 0 }));
 const condRows = computed(() => (item.value ? technicalRows(item.value) : []));
-/* ── 재무 탭: 진입할 때 KIS 에서 조회(추천 목록에 없는 종목도). 종목당 한 번 — 서버도 10분 기억한다. ── */
+/* ── AI 작업 기다리기(2026-12-07 큐 전환) ──
+ * 새로고침·뉴스·재무는 서버가 작업으로 받아 AI 워커가 만든다. 화면은 작업 상태를 물어 끝나면 다시 부른다.
+ * 종목이 바뀌면 viewSeq 가 올라가 이전 종목의 기다림은 조용히 그만둔다. */
+let viewSeq = 0;
+onBeforeUnmount(() => { viewSeq++; });
+const jobs = ref({ overview: null, theme: null, news: null, finance: null });
+const jobErrors = ref({ overview: '', theme: '', news: '', finance: '' });
+const JOB_WAIT_TEXT = 'AI가 만드는 중이에요. 다 되면 알림으로 알려 드려요.';
+const followJob = async (section, job, reload) => {
+    if (!job) return;
+    const seq = viewSeq;
+    jobs.value[section] = job;
+    const done = await waitForJob(job, {
+        isCancelled: () => seq !== viewSeq,
+        onUpdate: (j) => { if (seq === viewSeq) jobs.value[section] = j; },
+    });
+    if (!done || seq !== viewSeq) return;
+    jobs.value[section] = null;
+    if (done.status === 'DONE') reload();
+    else if (done.status === 'FAILED') jobErrors.value[section] = done.error_message || 'AI 분석을 만들지 못했어요. 잠시 후 다시 시도해 주세요.';
+};
+
+/* ── 재무 탭: 서버 캐시(AI 워커가 KIS 로 채움)를 읽는다. 없거나 10분 지났으면 서버가 작업을 넣고 finance_job 으로 알려 준다. ── */
 const fin = ref(null);
 const finError = ref('');
 let finCode = null;
 const loadFin = async (code, force = false) => {
     if (!code || (!force && finCode === code)) return;
     finCode = code;
-    fin.value = null;
+    if (force) fin.value = null;
     finError.value = '';
+    jobErrors.value.finance = '';
     try {
         const { data } = await aibeesApi.get(`/api/v1/stocks/id/${encodeURIComponent(code)}/finance`);
         if (!data?.success) throw new Error(data?.error?.message);
-        if (finCode === code) fin.value = data.data;
+        if (finCode !== code) return;
+        fin.value = data.data;
+        if (isActiveJob(data.finance_job)) followJob('finance', data.finance_job, () => loadFin(code, true));
+        else if (!data.data) finError.value = '재무 지표를 아직 받지 못했어요.';
     } catch (e) {
         if (finCode === code) finError.value = e?.response?.data?.error?.message || e?.message || '재무 지표를 불러오지 못했어요.';
     }
 };
+const finPending = computed(() => isActiveJob(jobs.value.finance));
 watch(tab, (t) => { if (t === 'analysis') loadFin(stockDetail.value?.code); });
 const finRows = computed(() => (fin.value ? fundamentalRows(fin.value) : []));
 const passedSignals = computed(() => condRows.value.filter(r => r.pass));
@@ -353,12 +384,13 @@ const overviewHtml = computed(() => overview.value?.content ? marked.parse(overv
 const overviewOnCooldown = computed(() => cooldownRemainingMs(overview.value?.updated_at) > 0);
 // 한 번도 생성된 적 없는 종목(overview === null)은 발표월 무관 최초 1회 허용 — 백엔드와 동일 규칙
 const overviewButtonDisabled = computed(() =>
-    overviewRefreshing.value
+    overviewRefreshing.value || isActiveJob(jobs.value.overview)
     || (!!overview.value && !isAnnouncementMonth.value)
     || (overviewOnCooldown.value && !isAdmin.value)
 );
 const overviewButtonLabel = computed(() => {
-    if (overviewRefreshing.value) return '갱신 중…';
+    if (overviewRefreshing.value) return '요청 중…';
+    if (isActiveJob(jobs.value.overview)) return jobLabel(jobs.value.overview);
     if (overview.value && !isAnnouncementMonth.value) return '실적발표월(2·5·8·11월)만 가능';
     if (overviewOnCooldown.value && !isAdmin.value) return `${cooldownUntilLabel(overview.value.updated_at)} 이후 가능`;
     return '새로고침';
@@ -371,10 +403,11 @@ const themeRefreshing = ref(false);
 const themeHtml = computed(() => theme.value?.content ? marked.parse(theme.value.content) : '');
 const themeOnCooldown = computed(() => cooldownRemainingMs(theme.value?.updated_at) > 0);
 const themeButtonDisabled = computed(() =>
-    themeRefreshing.value || (themeOnCooldown.value && !isAdmin.value)
+    themeRefreshing.value || isActiveJob(jobs.value.theme) || (themeOnCooldown.value && !isAdmin.value)
 );
 const themeButtonLabel = computed(() => {
-    if (themeRefreshing.value) return '갱신 중…';
+    if (themeRefreshing.value) return '요청 중…';
+    if (isActiveJob(jobs.value.theme)) return jobLabel(jobs.value.theme);
     if (themeOnCooldown.value && !isAdmin.value) return `${cooldownUntilLabel(theme.value.updated_at)} 이후 가능`;
     return '새로고침';
 });
@@ -417,17 +450,23 @@ onMounted(() => {
         inputCode.value = code;
         inputName.value = name || code;
         stockSearchHandler(code);
+        // 알림(완료 푸시·알림함)에서 들어오면 tab=basis 로 AI 견해 탭을 연다
+        if (route.query.tab === 'basis') tab.value = 'basis';
     }
 });
 
 const goToChart = () => {
-    router.push({ path: '/stock/chart', query: { code: inputCode.value } });
+    router.push({ path: '/stock/chart', query: { code: stockDetail.value?.code || inputCode.value } });
 };
 
 const stockSearchHandler = (code) => {
     if (!code) return;
-    stockDetail.value = { code };
+    // 화면 제목·새로고침은 입력칸이 아니라 실제로 조회한 종목을 따른다(입력칸 글자를 바꿔도 내용과 어긋나지 않게).
+    stockDetail.value = { code, name: inputCode.value === code ? (inputName.value || code) : code };
     tab.value = 'analysis';
+    viewSeq++;           // 이전 종목의 작업 기다리기를 그만둔다
+    jobs.value = { overview: null, theme: null, news: null, finance: null };
+    jobErrors.value = { overview: '', theme: '', news: '', finance: '' };
     finCode = null;      // 종목이 바뀌면 재무를 새로 조회(첫 탭이 분석내용이라 바로 부른다)
     fin.value = null;
     finError.value = '';
@@ -441,6 +480,18 @@ const stockSearchHandler = (code) => {
     getTheme(code);
     getNews(code);
     getRecommandResult(code);
+    resumeMyJobs(code);
+};
+
+// 내가 요청해 두고 화면을 떠났던 기업개요·테마 작업이 아직 돌고 있으면 이어서 기다린다
+const resumeMyJobs = async (code) => {
+    const seq = viewSeq;
+    const list = await myActiveJobs(code);
+    if (seq !== viewSeq) return;
+    for (const j of list) {
+        if (j.section === 'overview') followJob('overview', j, () => getOverview(code));
+        else if (j.section === 'theme') followJob('theme', j, () => getTheme(code));
+    }
 };
 
 const getOverview = async (code) => {
@@ -474,6 +525,8 @@ const getNews = async (code) => {
     try {
         const { data } = await aibeesApi.get('/api/v1/anthropic/stock-analysis/news', { params: { stock_code: code } });
         news.value = data.data;
+        // 2시간 지났으면 서버가 새 요약 작업을 넣는다 — 다 되면 다시 부른다(그땐 새것이라 작업이 또 생기지 않는다)
+        if (isActiveJob(data.news_job)) followJob('news', data.news_job, () => getNews(code));
     } catch (e) {
         console.error(e);
         news.value = null;
@@ -496,13 +549,16 @@ const refreshOverview = async () => {
     }
 
     overviewRefreshing.value = true;
+    jobErrors.value.overview = '';
+    const code = stockDetail.value.code;
     try {
+        // 202: 작업 접수 → AI 워커가 만든다. 다 되면 다시 불러오고, 알림함·푸시로도 알려 준다.
         const { data } = await aibeesApi.post(
             '/api/v1/anthropic/stock-analysis/overview',
             { force },
-            { params: { stock_code: inputCode.value } },
+            { params: { stock_code: code } },
         );
-        overview.value = data.data;
+        followJob('overview', data.data, () => getOverview(code));
     } catch (e) {
         console.error(e);
         // 한도 초과(429)·쿨다운·실적발표월 제한은 서버 문구를 그대로 보여 준다.
@@ -526,13 +582,15 @@ const refreshTheme = async () => {
     }
 
     themeRefreshing.value = true;
+    jobErrors.value.theme = '';
+    const code = stockDetail.value.code;
     try {
         const { data } = await aibeesApi.post(
             '/api/v1/anthropic/stock-analysis/theme',
             { force },
-            { params: { stock_code: inputCode.value } },
+            { params: { stock_code: code } },
         );
-        theme.value = data.data;
+        followJob('theme', data.data, () => getTheme(code));
     } catch (e) {
         console.error(e);
         // 한도 초과(429)·쿨다운·실적발표월 제한은 서버 문구를 그대로 보여 준다.
@@ -796,6 +854,13 @@ const formatRate = (v) => (v > 0 ? '+' : '') + v.toFixed(2) + '%';
         padding: 24px 0;
         font-size: 0.85rem;
         color: var(--sc-text-sub);
+    }
+
+    /* 작업 실패 문구 — 기존 내용 위에 한 줄(내용은 그대로 보인다) */
+    .ai-job-error {
+        margin: 0 0 8px;
+        font-size: 0.8rem;
+        color: var(--sc-down, #e5484d);
     }
 
     /* ── marked 렌더링 영역 ── */

@@ -1,6 +1,7 @@
 """
-AI 분석 생성 요청 접수(양봉상회) — 요청은 stock_ai_job 에 쌓기만 하고, AI 워커(app.workers.ai_job_worker)가 처리한다.
-설계: meetings/설계_2026-11-18_AI분석-비동기화.md · sql/yangbong/008
+AI 분석 생성 요청 접수(양봉·비밀 공용) — 요청은 stock_ai_job 에 쌓기만 하고, 각 서버의 AI 워커(web_shared.workers.ai_job_worker)가 처리한다.
+설계: meetings/설계_2026-11-18_AI분석-비동기화.md · sql/yangbong/008 · sql/stock/006(2026-12-07 비밀상회도 큐로)
+한도 기본값·KIS 키 같은 서버별 차이는 만들 때 넣는 StockAiContentService 가 가진다.
 
 규칙
   - 같은 종목·섹션의 진행 중(QUEUED·RUNNING) 작업은 1건뿐이다(active_key UNIQUE).
@@ -14,8 +15,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.exc import IntegrityError
 
-from app.domains.dao.stockAiJobDao import StockAiJobDao, StockFinanceSnapshotDao
-from app.services.anthropic.content import yangbong_content_service
+from web_shared.dao.stockAiJobDao import StockAiJobDao, StockFinanceSnapshotDao
 from web_shared.services.anthropic.stockAiContentService import (
     GenerationQuotaError,
     StockAiContentService,
@@ -35,10 +35,10 @@ MY_JOBS_WINDOW = timedelta(hours=24)
 
 class AiJobService:
 
-    def __init__(self, content_service: StockAiContentService | None = None):
+    def __init__(self, content_service: StockAiContentService):
         self._jobDao = StockAiJobDao()
         self._financeDao = StockFinanceSnapshotDao()
-        self._content = content_service or yangbong_content_service()
+        self._content = content_service
 
     # ── 버튼 요청 (overview·theme) ────────────────────────────
     def request(self, session, stock_code: str, section: str, user_id: int, is_admin: bool, force: bool) -> dict:

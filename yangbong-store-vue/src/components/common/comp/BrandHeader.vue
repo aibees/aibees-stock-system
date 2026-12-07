@@ -24,7 +24,11 @@ const props = defineProps({
 });
 
 const router = useRouter();
-const goBack = () => router.push({ path: props.back });
+// back 에 '#구역'이 붙어 있으면(예: /home#sector-rank) 그 구역으로 돌아간다
+const goBack = () => {
+    const [path, hash] = props.back.split('#');
+    router.push(hash ? { path, hash: `#${hash}` } : { path });
+};
 </script>
 
 <style scoped lang="scss">

@@ -1,6 +1,7 @@
 """
-AI 분석 생성 비동기화 — 작업 큐·구독자·알림함·재무 캐시 (양봉상회 전용).
-sql: yangbong/008_ai_job_notification.sql · 설계: meetings/설계_2026-11-18_AI분석-비동기화.md
+AI 분석 생성 비동기화 — 작업 큐·구독자·알림함·재무 캐시 (양봉·비밀 공용, 2026-12-07 web_shared 로 이동).
+테이블 이름에 스키마를 붙이지 않는다 — 서버마다 자기 DB(yangbong / stock)의 같은 이름 테이블을 쓴다.
+sql: yangbong/008_ai_job_notification.sql · stock/006_ai_job_notification.sql · 설계: meetings/설계_2026-11-18_AI분석-비동기화.md
 """
 from sqlalchemy import JSON, BigInteger, Column, Computed, DateTime, Integer, SmallInteger, String, Text
 

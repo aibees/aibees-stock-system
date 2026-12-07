@@ -382,6 +382,17 @@ const ROUTES = [
         ['KOSDAQ', '1009', '전기·전자', 2.64], ['KOSDAQ', '1004', '제약·바이오', 1.97], ['KOSDAQ', '1012', '소프트웨어', 1.31],
         ['KOSDAQ', '1006', '반도체', 0.88], ['KOSDAQ', '1002', '2차전지', 0.35], ['KOSDAQ', '1008', '게임', -0.77],
     ].map(([market, sector_cd, sector_name, chg_rate]) => ({ market, sector_cd, sector_name, chg_rate })) })],
+    // 업종별 종목 리스트(/sector/<market>/<cd>) 확인용 — 이름·숫자는 지어낸 값
+    ['GET', /^\/api\/v1\/stocks\/sectors\/(KOSPI|KOSDAQ)\/(\d{4})$/, (c, m) => {
+        const r = rng(Number(m[2]) + 7);
+        const stocks = Array.from({ length: 14 }, (_, i) => {
+            const close = Math.round((5000 + r() * 90000) / 10) * 10;
+            return { stock_code: String(100000 + Number(m[2]) * 10 + i).padStart(6, '0'), stock_name: `${['한빛', '동해', '바다', '새빛', '미래', '그린', '대한'][i % 7]}${['중공업', '산업', '테크', '홀딩스'][i % 4]}${i > 6 ? i : ''}`,
+                close, chg_rate: Math.round((r() * 10 - 3) * 100) / 100, market_cap: Math.round(300000 / (i + 1) ** 1.3) };
+        });
+        return ok({ ymd: '20261124', base_ymd: '20261117', sector: { market: m[1], sector_cd: m[2], sector_name: '조선', parent_name: '운송장비', stock_count: stocks.length,
+            chg_rate: 4.12, up_count: stocks.filter(s => s.chg_rate > 0).length, down_count: stocks.filter(s => s.chg_rate < 0).length, market_cap: stocks.reduce((a, s) => a + s.market_cap, 0), stocks } });
+    }],
     ['GET', '/api/v1/stocks/weekly-chart', () => ok(weeklyChart())],
     ['GET', '/api/v1/stocks/buy-target/home', (c) => ok(homePicks(c.params))],
     ['GET', '/api/v1/stocks/buy-target', () => ok(buyTargets())],

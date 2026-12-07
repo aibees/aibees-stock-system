@@ -1,12 +1,13 @@
 """
-앱 내 알림함(user_notification) + FCM 푸시 — 양봉상회 전용(sql/yangbong/008).
+앱 내 알림함(user_notification) + FCM 푸시 — 양봉·비밀 공용(sql/yangbong/008 · sql/stock/006).
+푸시 토큰은 각 스키마의 device_push_token(양봉은 양봉 API 가, 비밀은 배치 서버가 등록한다).
 
 알림함 기록이 먼저고 푸시는 덤이다. 푸시가 실패해도(키 없음·토큰 만료) 알림함에는 남아 있으므로
 호출자에게 예외를 올리지 않는다. 다시는 성공할 수 없는 토큰은 비활성화한다.
 """
 import logging
 
-from app.domains.dao.stockAiJobDao import UserNotificationDao
+from web_shared.dao.stockAiJobDao import UserNotificationDao
 from stock_shared.dao.devicePushTokenDao import DevicePushTokenDao
 from stock_shared.push.fcm import pushUtils
 

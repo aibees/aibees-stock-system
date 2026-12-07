@@ -14,6 +14,9 @@ _PUBLIC_BLUEPRINTS = [
     ("web_shared.routers.router_indicators",      "indicators_bp",   "/api/v1/indicators"),
     ("web_shared.routers.router_access_log",      "access_log_bp",   "/api/v1/access-logs"),
     ("web_shared.routers.router_notice",          "notice_bp",       "/api/v1/notices"),
+    # AI 분석 작업 큐(2026-12-07 양봉과 같은 방식) — 작업 상태 폴링 + 완료 알림함
+    ("app.flask_app.routers.router_ai_job",       "ai_job_bp",       "/api/v1/anthropic/stock-analysis"),
+    ("app.flask_app.routers.router_notification", "notification_bp", "/api/v1/notifications"),
 ]
 
 # 비밀상회에만 있는 블루프린트 — 배치·공통코드 관리·전략·계좌·매매·최우선타겟.

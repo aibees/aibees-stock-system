@@ -12,11 +12,15 @@
 
         <div v-if="isLoading" class="sr-skel" aria-busy="true" aria-label="불러오는 중"><i v-for="n in TOP_COUNT" :key="n"></i></div>
         <ol v-else-if="rows.length" class="sr-list">
-            <li v-for="(r, i) in rows" :key="r.sector_cd" class="sr-row">
-                <span class="sr-rank">{{ i + 1 }}</span>
-                <span class="sr-name">{{ r.sector_name }}</span>
-                <span class="sr-bar" aria-hidden="true"><span :class="r.cls" :style="{ width: r.barPct + '%' }"></span></span>
-                <b class="sr-rate badge" :class="r.cls">{{ r.rateText }}</b>
+            <li v-for="(r, i) in rows" :key="r.sector_cd">
+                <!-- 누르면 업종별 종목 리스트(2026-12-04) -->
+                <button type="button" class="sr-row" :aria-label="`${r.sector_name} ${r.rateText} 종목 보기`" @click="openSector(r)">
+                    <span class="sr-rank">{{ i + 1 }}</span>
+                    <span class="sr-name">{{ r.sector_name }}</span>
+                    <span class="sr-bar" aria-hidden="true"><span :class="r.cls" :style="{ width: r.barPct + '%' }"></span></span>
+                    <b class="sr-rate badge" :class="r.cls">{{ r.rateText }}</b>
+                    <span class="sr-go" aria-hidden="true">›</span>
+                </button>
             </li>
         </ol>
         <p v-else class="sr-empty">업종 데이터가 없어요.</p>
@@ -40,7 +44,12 @@ const MARKETS = [{ key: 'KOSPI', label: '코스피' }, { key: 'KOSDAQ', label: '
 const TOP_COUNT = 5;
 const UNCLASSIFIED_CD = '0000';
 
-const market = ref('KOSPI');
+const router = useRouter();
+// 업종 화면에 갔다 돌아와도 보던 시장(코스피/코스닥)을 유지한다 — 이 탭 동안만(sessionStorage)
+const MARKET_KEY = 'home.sectorMarket';
+const savedMarket = (() => { try { return sessionStorage.getItem(MARKET_KEY); } catch { return null; } })();
+const market = ref(MARKETS.some(m => m.key === savedMarket) ? savedMarket : 'KOSPI');
+watch(market, (m) => { try { sessionStorage.setItem(MARKET_KEY, m); } catch { /* 저장 못 하면 코스피부터 */ } });
 const sectors = ref([]);
 const ymd = ref(null);
 const isLoading = ref(true);
@@ -65,6 +74,7 @@ const rows = computed(() => {
     });
 });
 const basisText = computed(() => (ymd.value ? `${shortYmd(ymd.value)} 종가 기준` : ''));
+const openSector = (r) => router.push({ path: `/sector/${market.value}/${r.sector_cd}`, query: { name: r.sector_name } });
 const show = computed(() => isLoading.value || !failed.value);
 
 onMounted(async () => {
@@ -117,7 +127,23 @@ button { font: inherit; letter-spacing: inherit; }
 }
 
 .sr-list { margin: 8px 0 0; padding: 0; list-style: none; }
-.sr-row { display: flex; align-items: center; gap: 12px; min-height: $row-h; }
+.sr-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: $row-h;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    &:active { background: $bg; }
+}
+.sr-go { flex: none; margin-left: -6px; font-size: 20px; line-height: 1; color: $sub-2; }
 .sr-rank { flex: none; width: 16px; font-size: 17px; font-weight: 700; color: $amber-700; }
 .sr-name { flex: none; width: 96px; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sr-bar {

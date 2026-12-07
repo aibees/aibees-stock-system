@@ -1,5 +1,5 @@
 <template>
-    <div id="home-simple">
+    <div id="home-simple" :class="{ 'snap-mode': tab === 0 }">
 
         <!-- ════════ 상단: 로고 + 처음이세요? + 계정 ════════ -->
         <header class="home-header" :class="{ scrolled }">
@@ -40,13 +40,17 @@
         <div ref="pagerRef" class="home-pager" :style="pagerStyle" @scroll.passive="onPagerScroll">
 
         <!-- ═══ 1. 시장: 오늘의 시장 → 오늘의 경제 이슈 → 오늘의 업종 순위 ═══ -->
-        <div :ref="el => setPane(0, el)" id="home-pane-market" class="pane" role="tabpanel" aria-labelledby="home-tab-market">
+        <!-- 시장 탭은 세로 scroll-snap(y mandatory) 컨테이너: 구역 하나 = 화면 한 장(높이는 남은 화면 높이 --snap-h) -->
+        <div :ref="setMarketPane" id="home-pane-market" class="pane pane-snap" role="tabpanel" aria-labelledby="home-tab-market"
+            :style="snapH ? { '--snap-h': `${snapH}px` } : null">
         <main class="home-main">
+            <div id="market" class="snap-page">
 
             <!-- ── 1. 시황: 시장 날씨 한 줄 + 코스피·코스닥·원/달러 리스트(2026-11-17 화이트 톤 개편) ── -->
-            <section class="sec market" aria-labelledby="market-title">
+            <section id="market" class="sec market" aria-labelledby="market-title">
                 <div class="sec-head">
                     <h2 id="market-title">오늘의 시장</h2>
+                    <span class="sec-tip">주식은 시장 현황 분석이 필수에요!</span>
                 </div>
                 <div v-if="weather" class="weather" :class="weather.key" role="status">
                     <!-- 날씨 그림: 이모지 스타일 3D 그림(Microsoft Fluent Emoji, MIT — public/img/weather/LICENSE-fluentui-emoji.txt) -->
@@ -79,14 +83,21 @@
                     <span class="ic-arrow" aria-hidden="true">›</span>
                 </button>
             </section>
+            </div>
 
-            <!-- 오늘의 업종 순위(신규, 2026-11-24): 코스피·코스닥 등락률 TOP 5 -->
-            <HomeSectorRank />
+            <!-- 오늘의 업종 순위(신규, 2026-11-24): 코스피·코스닥 등락률 TOP 5. 같은 화면 아래에 웹 광고 칸 · 고지 -->
+            <div id="sector-rank" class="snap-page">
+                <HomeSectorRank />
 
-            <!-- 웹 광고 칸(앱은 홈에 화면 안 광고가 없다) -->
-            <section v-if="heroAdVisible" class="sec hero-ad" aria-label="광고">
-                <AdSlot placement="homeHero" />
-            </section>
+                <!-- 웹 광고 칸(앱은 홈에 화면 안 광고가 없다) -->
+                <section v-if="heroAdVisible" class="sec hero-ad" aria-label="광고">
+                    <AdSlot placement="homeHero" />
+                </section>
+
+                <footer class="simple-foot snap-foot">
+                    <ul class="notes"><li v-for="n in FOOT_NOTES" :key="n">{{ n }}</li></ul>
+                </footer>
+            </div>
 
             <!-- ── 아래 영역은 2026-11-24 홈 3탭 개편으로 화면에서 뺐다(코드는 남김). 자리가 정해지면 LEGACY_SECTIONS 를 풀거나 옮겨 붙인다 ── -->
             <template v-if="LEGACY_SECTIONS">
@@ -204,14 +215,9 @@
 
         </div>
 
-        <!-- ── 고지: 연회색 바탕 맨 아래(탭 공통) ── -->
-        <footer class="simple-foot">
-            <ul class="notes">
-                <li>투자 판단과 그 결과의 책임은 이용자 본인에게 있습니다.</li>
-                <li>주식 투자는 원금 손실이 날 수 있습니다.</li>
-                <li>과거 성과는 앞으로의 수익을 보장하지 않습니다.</li>
-                <li>화면의 시세는 실제보다 몇 분 늦을 수 있습니다.</li>
-            </ul>
+        <!-- ── 고지: 연회색 바탕 맨 아래. 시장 탭은 업종 순위 화면 안에 같은 고지를 둔다 ── -->
+        <footer v-show="tab !== 0" class="simple-foot">
+            <ul class="notes"><li v-for="n in FOOT_NOTES" :key="n">{{ n }}</li></ul>
         </footer>
     </div>
 </template>
@@ -247,6 +253,7 @@ import { enablePushNotifications } from '@scripts/usePushNotifications.js';
 import { Capacitor } from '@capacitor/core';
 
 const router = useRouter();
+const route = useRoute();
 const userSession = assUserSession();
 const persona = usePersonaStore();
 
@@ -339,12 +346,50 @@ const selectTab = (i) => {
 const onResize = () => {
     const el = pagerRef.value;
     if (el) el.scrollLeft = tab.value * el.clientWidth;
+    measureSnap();
     measurePanes();
 };
 
 const onScroll = () => {
     const next = window.scrollY > 8;
     if (next !== scrolled.value) scrolled.value = next;
+};
+
+/* ── 시장 탭: 구역별 한 화면 + 세로 scroll-snap(2026-12-04) ──
+ * 시장 탭(pane)이 세로 스크롤 컨테이너다(scroll-snap-type: y mandatory). 구역(.snap-page) 하나가 남은 화면 높이(--snap-h)를
+ * 꽉 채우고, 손가락으로 밀면 한 번에 한 구역씩 넘어간다(scroll-snap-stop: always).
+ *   - window 가 아니라 pane 에 거는 이유: 구역들이 가로 페이저(.home-pager) 안에 있어서 window 의 스냅점이 될 수 없다.
+ *   - --snap-h = 창 높이 − 페이저 위쪽(헤더·탭, 상태바 포함) − 하단 탭바(+하단 광고). 실제 위치를 재서 기기마다 맞다.
+ *   - 내용이 화면보다 길면(작은 폰) 구역이 늘어나고 그 안에서는 자유롭게 스크롤된다(브라우저 기본 동작).
+ *   - 구역 주소(/home#sector-rank)로 들어오면 그 구역에서 시작한다(업종 화면에서 뒤로 올 때). */
+const SNAP_PAGES = ['market', 'sector-rank'];   // 구역 주소(#id)로 들어올 수 있는 화면
+const FOOT_NOTES = [
+    '투자 판단과 그 결과의 책임은 이용자 본인에게 있습니다.',
+    '주식 투자는 원금 손실이 날 수 있습니다.',
+    '과거 성과는 앞으로의 수익을 보장하지 않습니다.',
+    '화면의 시세는 실제보다 몇 분 늦을 수 있습니다.',
+];
+let snapRef = null;
+const setMarketPane = (el) => { setPane(0, el); snapRef = el; };
+const snapH = ref(0);
+const measureSnap = () => {
+    const pager = pagerRef.value;
+    if (!pager) return;
+    const top = pager.getBoundingClientRect().top + window.scrollY;
+    const lnb = document.getElementById('comm-lnb');
+    const lnbVisible = lnb && getComputedStyle(lnb).display !== 'none';
+    const bottom = lnbVisible ? Math.max(0, window.innerHeight - lnb.getBoundingClientRect().top) : 0;
+    snapH.value = Math.max(320, Math.floor(window.innerHeight - top - bottom));
+};
+const pageEl = (id) => snapRef?.querySelector(`#${id}`);
+const scrollToAnchor = (id, smooth = true) => {
+    const el = pageEl(id);
+    if (!el || !snapRef) return;
+    snapRef.scrollTo({ top: el.offsetTop, behavior: smooth ? 'smooth' : 'auto' });
+};
+const scrollToHash = () => {
+    const id = (route.hash || '').slice(1);
+    if (SNAP_PAGES.includes(id)) nextTick(() => requestAnimationFrame(() => scrollToAnchor(id, false)));
 };
 
 /* ── 공통 표기 ── */
@@ -610,6 +655,8 @@ onMounted(() => {
     paneRo = new ResizeObserver(measurePanes);
     paneEls.forEach(el => el && paneRo.observe(el));
     measurePanes();
+    measureSnap();
+    scrollToHash();
     loadMarketSnapshot();
     loadIssue();
     marketTimer = setInterval(loadMarketSnapshot, 60 * 1000);
@@ -775,6 +822,7 @@ button { font: inherit; letter-spacing: inherit; }
     .meta { font-size: 13px; color: $sub; white-space: nowrap; }
 }
 .sec-sub { margin: 6px 0 0; font-size: 13px; color: $sub; }
+.sec-tip { min-width: 0; font-size: 12px; color: $sub; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .meta-link {
     min-height: 32px;
     padding: 0;
@@ -975,6 +1023,31 @@ button { font: inherit; letter-spacing: inherit; }
     -webkit-overflow-scrolling: touch;
     &::-webkit-scrollbar { display: none; }
 }
+/* 시장 탭: 세로 scroll-snap 컨테이너. 구역 하나 = 화면 한 장 */
+.pane-snap {
+    position: relative;
+    height: var(--snap-h, calc(100dvh - 102px - var(--lnb-total, 0px)));
+    overflow-x: hidden;
+    overflow-y: auto;
+    scroll-snap-type: y mandatory;
+    overscroll-behavior-y: contain;   // 끝에서 더 밀어도 바깥 페이지가 끌려오지 않게
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    &::-webkit-scrollbar { display: none; }
+    > .home-main { min-height: 100%; gap: 0; }   // 구역 사이 띠 없이 화면 단위로 딱 맞게
+}
+.snap-page {
+    min-height: var(--snap-h, calc(100dvh - 102px - var(--lnb-total, 0px)));
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    background: $card;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+}
+.snap-foot { margin-top: auto; background: $band; }
+// 시장 탭: 바깥 페이지는 스크롤되지 않게(헤더 + 탭 + 시장 탭 컨테이너 + 하단 탭바 여백 = 창 높이). min-height 100vh 가 여백만큼 넘친다
+#home-simple.snap-mode { min-height: 0; }
 .pane { flex: 0 0 100%; min-width: 0; scroll-snap-align: start; scroll-snap-stop: always; }
 .bt-empty {
     min-height: 240px;

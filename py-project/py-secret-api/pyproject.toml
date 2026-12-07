@@ -34,6 +34,8 @@ mcp = "^1.9.0"
 uvicorn = {extras = ["standard"], version = "^0.34.0"}
 scipy = "^1.18.0"
 yfinance = "^1.5.2"
+# AI 워커(app.workers.ai_job_worker)의 완료 푸시(stock_shared.push.fcm). API 는 쓰지 않는다 — 2026-12-07 큐 전환으로 다시 넣음.
+firebase-admin = "^6.5.0"
 
 [build-system]
 requires = ["poetry-core>=1.0.0"]
