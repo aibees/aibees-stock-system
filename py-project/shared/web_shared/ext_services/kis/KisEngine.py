@@ -14,9 +14,11 @@ from stock_shared.kis.client import create_pykis
 from stock_shared.kis.credentials import KisCredentialError, load_creds_from_db, load_creds_from_file
 from stock_shared.kis.finance import build_fundamentals, fetch_annual_ratios, pick_settled_annual, to_db_strings
 
-# 실투자 KIS 인증정보를 조회할 기본 user_detail.user_id.
-# user_id 를 명시하지 않은 기존 호출부(KisEngine(virtual=False)) 는 계속 이 계정을 쓴다.
-_KIS_USER_ID = 1
+# 실투자 KIS 인증정보를 조회할 기본 user_detail.user_id — **비밀상회 공용 조회 계정 = 5번** (2026-12-07 사용자 결정).
+#   user_id 를 명시하지 않은 호출부(KisEngine(virtual=False) — 비밀 API 차트·백테스트, 비밀 AI 워커 재무·뉴스)가 이 계정을 쓴다.
+#   예전엔 1번이었는데, 1번 키는 양봉 AI 워커(KIS_CREDS_FILE)·매매 워커(kis-user1)도 써서 토큰 발급(1분 1회)이 부딪혔다.
+#   양봉상회 공용 = 1번 키(secrets/kis-yangbong.json, 양봉 DB 엔 KIS 키가 없다).
+_KIS_USER_ID = 5
 
 class KisEngine:
     # 싱글톤 인스턴스 저장. 키는 (virtual, user_id) 다.
@@ -71,8 +73,9 @@ class KisEngine:
                 raise KisCredentialError(f"KIS_CREDS_FILE 에 {', '.join(missing)} 가 없습니다.")
             self.id = keys["id"]
             self.account = keys["account"]
+            # 양봉 공용 토큰 — yangbong.kis_access_token 에 두고 같이 쓴다(stock_shared.kis.token_store)
             self.kis = create_pykis(id=self.id, account=self.account,
-                                    app_key=keys["app_key"], sec_key=keys["sec_key"])
+                                    app_key=keys["app_key"], sec_key=keys["sec_key"], db_token=True)
         else:
             # 실투자: DB(user_detail) 에서 이 인스턴스 계정의 인증정보 조회
             # strict=True + 파일 폴백 없음 — 키가 없는 유저가 다른 계좌를 보게 되는 경로가
@@ -82,11 +85,14 @@ class KisEngine:
             keys = load_creds_from_db(self.user_id, strict=True, legacy_fallback=True)
             self.id = keys.get("id")
             self.account = keys.get("account")
+            # 공용 계정(5번)만 DB 공용 토큰(stock.kis_access_token). 유저별 조회(매매손익 화면 등)는
+            # 그 유저의 매매 워커(kis-userN)와 같은 키라 섞지 않고 예전처럼 파일 캐시만 쓴다.
             self.kis = create_pykis(
                 id=self.id,
                 account=self.account,
                 app_key=keys.get("app_key"),
                 sec_key=keys.get("sec_key"),
+                db_token=(self.user_id == _KIS_USER_ID),
             )
 
         self._initialized = True

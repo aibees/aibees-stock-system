@@ -4,7 +4,7 @@ AI 워커(양봉·비밀 공용) — stock_ai_job 큐를 꺼내 AI 분석·재�
 
 실행은 서버마다 자기 진입점으로(2026-12-07 공용화):
   양봉:  python -m app.workers.ai_job_worker   (py-yangbong-api — 양봉 DB, KIS 는 KIS_CREDS_FILE, 오늘의 경제 이슈 포함)
-  비밀:  python -m app.workers.ai_job_worker   (py-secret-api   — stock DB, KIS 는 1번 사용자 DB 키)
+  비밀:  python -m app.workers.ai_job_worker   (py-secret-api   — stock DB, KIS 는 5번 사용자(비밀 공용 조회 계정) DB 키)
   서버별 차이(한도 기본값·주기 작업)는 run_worker(content_service_factory, periodic=...) 인자로 넣는다.
 
 왜 프로세스 1개인가
