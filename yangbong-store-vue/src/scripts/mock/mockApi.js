@@ -290,6 +290,12 @@ const honeySummary = () => {
 const honeyOk = (gained) => ok({ summary: honeySummary(), gained });
 // 오늘의 경제 이슈(목업 — 실제는 관리자 검토 후 공개된 것만 온다)
 // 다시 보기 목업: 오늘 볼 오답 1 · 헷갈린 용어 1(어제 담은 것처럼)
+// 종목 심층 분석 '최근 검색' 목업 — 지어낸 종목 몇 개 + 긴 이름(줄 깨짐 확인용)
+let MOCK_SEARCH_HISTORY = [
+    ...STOCKS.slice(0, 6).map(s => ({ stock_code: s.code, stock_name: s.name })),
+    { stock_code: '465580', stock_name: '한국투자ACE미국빅테크TOP7Plus레버리지(합성)' },
+    { stock_code: '409820', stock_name: 'KODEX 미국나스닥100레버리지(합성 H)' },
+];
 const MOCK_REVIEW = { items: {
     'q:econ-money/deposit~0': { kind: 'wrong', ref: 'econ-money/deposit~0', label: '내 돈 관리 기초', step: 0, due: Date.now() - 3600000, addedAt: Date.now() - 86400000, updatedAt: 1, done: false },
     't:복리': { kind: 'term', ref: '복리', desc: '이자에도 다시 이자가 붙는 방식', label: '1강 예금·적금·파킹통장', step: 1, due: Date.now() - 3600000, addedAt: Date.now() - 4 * 86400000, updatedAt: 1, done: false },
@@ -365,6 +371,17 @@ const ROUTES = [
     ] })],
     ['GET',/^\/api\/v1\/daily-issue\/(\d{8})$/, (c, m) => ok({ ...MOCK_ISSUE, ymd: m[1] })],
     ['GET', '/api/v1/indicators/market-snapshot', (c) => ok(marketSnapshot(c.params))],
+    // 종목 심층 분석 '최근 검색'(sql/yangbong/018) — 목업은 메모리에만, 최근 순 20개
+    ['GET', '/api/v1/stocks/search-history', () => ok(MOCK_SEARCH_HISTORY)],
+    ['POST', '/api/v1/stocks/search-history', (c) => {
+        const b = mockBody(c);
+        const code = String(b.stock_code || '');
+        const name = STOCKS.find(s => s.code === code)?.name || b.stock_name || code;
+        MOCK_SEARCH_HISTORY = [{ stock_code: code, stock_name: name }, ...MOCK_SEARCH_HISTORY.filter(r => r.stock_code !== code)].slice(0, 20);
+        return ok(MOCK_SEARCH_HISTORY);
+    }],
+    ['DELETE', /^\/api\/v1\/stocks\/search-history\/(\w+)$/, (c, m) => { MOCK_SEARCH_HISTORY = MOCK_SEARCH_HISTORY.filter(r => r.stock_code !== m[1]); return ok(MOCK_SEARCH_HISTORY); }],
+    ['DELETE', '/api/v1/stocks/search-history', () => { MOCK_SEARCH_HISTORY = []; return ok([]); }],
     // 개별차트 화면 확인용: 종목 검색 자동완성 + 종목 기본 정보
     ['GET', '/api/v1/stocks/search', (c) => {
         const q = String(c.params?.searchTxt || '');

@@ -14,6 +14,27 @@
                 <!-- 차트 이동은 하단 고정 바의 "차트 보기" 버튼이 맡는다 -->
             </section>
 
+            <!-- 최근 검색(2026-12-08, 양봉상회와 같다): 종목을 열기 전 첫 화면에만. 계정에 저장, 최근 순 20개(stockSearchHistory.js · sql/stock/008).
+                 한 줄: 종목명(길면 …) · 코드 · 지우기. 한 번 누르면 열릴 때까지 잠가 연타·더블클릭을 막는다. -->
+            <section v-if="!stockDetail && searchHistoryLoaded" class="recent-section" aria-labelledby="recent-title">
+                <div class="rc-head">
+                    <h2 id="recent-title">최근 검색<small v-if="searchHistory.length">{{ searchHistory.length }}/20</small></h2>
+                    <button v-if="searchHistory.length" type="button" class="rc-clear" @click="clearSearchHistory">전체 지우기</button>
+                </div>
+                <ul v-if="searchHistory.length" class="rc-list">
+                    <li v-for="r in searchHistory" :key="r.stock_code">
+                        <button type="button" class="rc-row" :aria-busy="openingCode === r.stock_code ? 'true' : 'false'"
+                            @click="openFromHistory(r)" @dblclick.prevent>
+                            <span class="rc-name">{{ r.stock_name }}</span>
+                            <span class="rc-code">{{ r.stock_code }}</span>
+                        </button>
+                        <button type="button" class="rc-del" :aria-label="`${r.stock_name} 기록 지우기`"
+                            @click="removeSearchHistory(r.stock_code)">✕</button>
+                    </li>
+                </ul>
+                <p v-else class="rc-empty">검색한 종목이 여기에 쌓여요. 최근 20개까지 보여 드려요.</p>
+            </section>
+
             <transition name="fade-slide">
                 <div v-if="stockDetail" class="body-box">
 
@@ -264,6 +285,7 @@ import { marked } from 'marked';
 import aibeesApi from '@scripts/aibeesApi.js';
 import { isActiveJob, jobLabel, waitForJob, myActiveJobs } from '@scripts/aiJob.js';
 import { assUserSession } from '@scripts/stores/user-stores';
+import { searchHistory, searchHistoryLoaded, loadSearchHistory, addSearchHistory, removeSearchHistory, clearSearchHistory } from '@scripts/stockSearchHistory.js';
 import {
     numOrNull, formatNumber as fmtNum, hasValue, changeInfo, fundamentalRows, technicalRows,
     conditionCount, kstNowParts, marketStatus, getLatestBatchDate,
@@ -446,6 +468,7 @@ const recommendationData = ref(null);   // {} 는 truthy 라 v-if 를 통과해 
 onMounted(() => {
     const code = route.query.stock_code;
     const name = route.query.stock_name;
+    if (!code) loadSearchHistory();   // 첫 화면(종목 없이 들어옴)에서만 목록을 보여 준다
     if (code) {
         inputCode.value = code;
         inputName.value = name || code;
@@ -459,10 +482,22 @@ const goToChart = () => {
     router.push({ path: '/stock/chart', query: { code: stockDetail.value?.code || inputCode.value } });
 };
 
+// 최근 검색 줄을 누르면 검색한 것과 똑같이 연다. 누른 줄은 열릴 때까지 잠근다(연타·더블클릭 방지).
+const openingCode = ref('');
+const openFromHistory = (r) => {
+    if (openingCode.value) return;
+    openingCode.value = r.stock_code;
+    inputCode.value = r.stock_code;
+    inputName.value = r.stock_name;
+    stockSearchHandler(r.stock_code);
+    setTimeout(() => { openingCode.value = ''; }, 800);
+};
+
 const stockSearchHandler = (code) => {
     if (!code) return;
     // 화면 제목·새로고침은 입력칸이 아니라 실제로 조회한 종목을 따른다(입력칸 글자를 바꿔도 내용과 어긋나지 않게).
     stockDetail.value = { code, name: inputCode.value === code ? (inputName.value || code) : code };
+    addSearchHistory(code, stockDetail.value.name);   // 첫 화면 "최근 검색"(계정 저장)
     tab.value = 'analysis';
     viewSeq++;           // 이전 종목의 작업 기다리기를 그만둔다
     jobs.value = { overview: null, theme: null, news: null, finance: null };
@@ -643,6 +678,47 @@ const formatRate = (v) => (v > 0 ? '+' : '') + v.toFixed(2) + '%';
     max-width: 600px;
     margin: 0 auto;
     padding: 20px 16px 100px;
+}
+
+/* ── 최근 검색(2026-12-08) — 여백 넉넉히, 화면 끝까지. 줄 깨짐 방지: 이름만 줄며 …, 코드·지우기는 고정 폭 ── */
+.recent-section {
+    margin: 12px -16px 0;
+    padding: 16px 0 12px;
+    touch-action: manipulation;   // 두 번 탭 확대 막기
+}
+.rc-head {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    padding: 0 24px 14px;
+    h2 { margin: 0; font-size: 17px; font-weight: 700; color: var(--sc-text); white-space: nowrap; }
+    small { margin-left: 6px; font-size: 13px; font-weight: 500; color: var(--sc-text-mute); }
+}
+.rc-clear {
+    flex: none; padding: 8px 0; border: 0; background: none;
+    font: inherit; font-size: 13px; color: var(--sc-text-sub); white-space: nowrap; cursor: pointer;
+}
+.rc-list {
+    list-style: none; margin: 0; padding: 0; border-bottom: 1px solid var(--sc-border);
+    li { display: flex; align-items: center; border-top: 1px solid var(--sc-border); }
+}
+.rc-row {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
+    min-height: 64px; padding: 16px 4px 16px 24px;
+    border: 0; background: transparent; color: var(--sc-text); font: inherit; text-align: left; cursor: pointer;
+    -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
+    @media (hover: hover) { &:hover { background: var(--sc-surface-2); } }
+    &:active { background: var(--sc-surface-2); }
+    &[aria-busy="true"] { pointer-events: none; opacity: .55; }
+}
+.rc-name { min-width: 0; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rc-code { flex: none; font-size: 13px; color: var(--sc-text-mute); white-space: nowrap; }
+.rc-del {
+    flex: none; width: 52px; height: 64px; margin-right: 8px; border: 0; background: none;
+    font-size: 18px; line-height: 1; color: var(--sc-text-mute); cursor: pointer; -webkit-tap-highlight-color: transparent;
+    &:active { color: var(--sc-text); }
+}
+.rc-empty {
+    margin: 0; padding: 20px 24px 28px; border-top: 1px solid var(--sc-border);
+    font-size: 14px; line-height: 1.6; color: var(--sc-text-sub);
 }
 
 /* ── 검색 영역 — SAutoInput 스타일 오버라이드 ── */

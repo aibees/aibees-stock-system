@@ -12,6 +12,7 @@
     GET /rec-record?stock_code=    추천 당시·최고·현재 종가
     GET /sectors · /sectors/<market>/<sector_cd>   업종
     GET /id/<stock_code>           종목 단건 + 전일 수급·시가총액
+    GET·POST·DELETE /search-history 종목 분석 '최근 검색'(사람당 20개, stock_search_history.py, 2026-12-08)
 서버마다 다른 경로(각 서버가 덧붙인다)
     GET /id/<stock_code>/finance   비밀상회: KIS 로 바로 조회 / 양봉상회: AI 워커가 채운 캐시 + 작업 접수
     GET /buy-target/home           양봉상회 홈 TOP 3
@@ -34,6 +35,7 @@ from web_shared.http.response import ApiResponse
 from web_shared.services.stocks import RecoLevel
 from web_shared.services.stocks.RecoPerformanceService import RecoPerformanceService
 from web_shared.services.stocks.SectorService import SectorService, MARKETS
+from web_shared.routers.stock_search_history import register_search_history
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 
@@ -173,4 +175,5 @@ def create_stocks_blueprint(stock_service) -> Blueprint:
             print(str(e))
             return ApiResponse.error(str(e)[:255])
 
+    register_search_history(stocks_bp)
     return stocks_bp
