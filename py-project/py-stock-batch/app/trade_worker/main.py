@@ -467,6 +467,8 @@ def main():
             return
         if time.monotonic() < _realtime_next_at[0]:
             return
+        # 분산매수(max_slots ≥ 2)여도 실시간 라운드는 **계좌 0종목일 때만** 연다(2026-12-14 설계 기본값 —
+        #   백테스트는 다음 날 시가 매수만 가정). 열리면 run() 이 빈 칸 수만큼 산다.
         # 1차: DB 기준(값싼 조회). worker 포지션이 하나라도 있거나 직전 폴링 스냅샷에 보유가 있으면 끝.
         if repo.get_holding_positions(cfg.user_id) or repo.get_user_holdings(cfg.user_id):
             return

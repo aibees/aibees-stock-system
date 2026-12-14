@@ -37,6 +37,7 @@ class FakeRepo:
 
     def insert_worker_log(self, *a, **k): pass
     def get_holding_positions(self, uid, exclude_exclusive=False): return []
+    def get_user_holdings(self, uid): return []
     def get_wallet_balance(self, uid): return Decimal('1000000')
     def get_latest_buy_target_ymd(self, min_ymd=None): return '20261017'
     def get_buy_targets(self, ymd, order_spec=None): return [dict(t) for t in self.targets]
@@ -58,6 +59,7 @@ class FakeBroker:
     def __init__(self, prices):
         self.prices = prices
     def prev_trading_day(self): return '20261016'
+    def account_holdings(self): return []
     def current_price(self, code, nxt=False): return Decimal(str(self.prices[code]))
     def orderable(self, code, price, ord_dvsn='01'): return (10, Decimal('1000000'))
 

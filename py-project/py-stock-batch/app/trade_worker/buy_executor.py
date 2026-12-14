@@ -7,7 +7,8 @@
 민감한 로직이 4벌로 갈라진다.
 
   BaseBuyExecutor.run()          ← 템플릿. 손대지 말 것.
-    ├ allow_buy()                ← 훅: 1포지션 원칙(계좌 0종목일 때만 매수)
+    ├ allow_buy()                ← 훅: 1포지션 원칙(계좌 0종목일 때만 매수) · N칸이면 보유 < N
+    ├ max_slots()                ← 훅: 동시 보유 최대 종목 수(기본 1 = 1포지션)
     ├ pick_candidates(premarket) ← 훅: **유일한 필수 구현**
     ├ budget_ratio()             ← 훅: 예수금 투입 비율
     ├ supports_premarket()       ← 훅: NXT 프리마켓 라운드 참여 여부
@@ -58,7 +59,12 @@ class BaseBuyExecutor(ABC):
         self.wlog = WorkerLogger(repo, cfg.user_id, "buy")
         # 이번 라운드 상태 — run() 이 라운드 시작 때 세팅한다(pick_candidates 등 훅이 참조).
         self.realtime = False                   # 장중 실시간 매수 라운드인지
-        self.last_bought_code: Optional[str] = None   # 이번 라운드에 체결된 종목(없으면 None)
+        self.last_bought_code: Optional[str] = None   # 이번 라운드에 마지막으로 체결된 종목(없으면 None)
+        self.bought_codes: list[str] = []             # 이번 라운드에 체결된 종목 전부(분산매수면 여러 개)
+        # allow_buy 가 계좌 조회로 채운다 — 분산매수의 빈 칸 수·칸당 금액 계산에 쓴다.
+        self._held_codes: set = set()                 # 계좌 실보유 종목코드
+        self._held_eval = Decimal(0)                  # 계좌 실보유 평가금액 합(evlu_amt)
+        self._last_order_filled = False               # 직전 _place_and_settle 이 체결로 끝났는지
 
     # ── 모드별 훅 ────────────────────────────────────────────────────
     @abstractmethod
@@ -68,6 +74,16 @@ class BaseBuyExecutor(ABC):
         앞에서부터 시도하고 **첫 체결에서 멈춘다**(1포지션). 여러 종목을 동시에
         보유해야 하는 모드는 allow_buy()/run() 를 함께 재정의할 것.
         """
+
+    #: 분산매수에서 칸 예산이 칸당 금액의 이 비율 미만이면 사지 않는다(예수금 자투리로 칸을 채우지 않음).
+    SLOT_MIN_FILL = Decimal("0.3")
+
+    def max_slots(self) -> int:
+        """동시 보유 최대 종목 수(분산매수 칸 수). 기본 1 = 1포지션(지금 동작 그대로).
+
+        2 이상이면 run() 이 _run_slots 로 빈 칸 수만큼 사고, allow_buy 는 "보유 < N" 일 때 연다.
+        """
+        return 1
 
     def allow_buy(self) -> bool:
         """1포지션 원칙 — **계좌에 보유 종목이 1개라도 있으면** 신규 매수를 막는다.
@@ -87,6 +103,8 @@ class BaseBuyExecutor(ABC):
             장중 폴링은 더 보수적으로 연속 N회를 요구한다(wallet_sync 참고).
         """
         uid = self.cfg.user_id
+        n = self.max_slots()
+        self._held_codes, self._held_eval = set(), Decimal(0)
         positions = self.repo.get_holding_positions(uid)
         try:
             holdings = self.broker.account_holdings()
@@ -95,6 +113,10 @@ class BaseBuyExecutor(ABC):
             holdings = None
 
         if holdings is None:
+            if n > 1:
+                # 분산매수는 칸당 금액을 평가 총자산으로 정한다 — 계좌를 못 읽으면 금액도 빈 칸 수도 알 수 없다.
+                self.wlog.info("[매수] 계좌 조회 실패 → 빈 칸·칸당 금액을 정할 수 없어 매수 skip (분산 %d칸)", n)
+                return False
             held = sorted({p["stock_code"] for p in positions}
                           | {h["stock_code"] for h in self.repo.get_user_holdings(uid)})
             if held:
@@ -103,12 +125,21 @@ class BaseBuyExecutor(ABC):
                 return False
             return True
 
-        held = {h.get("symbol") for h in holdings
-                if h.get("symbol") and Decimal(str(h.get("qty") or 0)) > 0}
+        live = [h for h in holdings
+                if h.get("symbol") and Decimal(str(h.get("qty") or 0)) > 0]
+        held = {h.get("symbol") for h in live}
         self._drop_vanished(positions, held)
-        if held:
-            self.wlog.info("[매수] 계좌 보유 종목 존재(임의매수 포함) → 매수 skip (1포지션): %s",
-                           ", ".join(sorted(held)))
+        self._held_codes = held
+        self._held_eval = sum((Decimal(str(h.get("eval_amount") or 0)) for h in live), Decimal(0))
+        if n <= 1:
+            if held:
+                self.wlog.info("[매수] 계좌 보유 종목 존재(임의매수 포함) → 매수 skip (1포지션): %s",
+                               ", ".join(sorted(held)))
+                return False
+            return True
+        if len(held) >= n:
+            self.wlog.info("[매수] 분산 %d칸이 모두 참(보유 %d종목, 임의매수 포함) → 매수 skip: %s",
+                           n, len(held), ", ".join(sorted(held)))
             return False
         return True
 
@@ -166,6 +197,7 @@ class BaseBuyExecutor(ABC):
         tag = "NXT프리마켓" if premarket else ("실시간" if realtime else "정규장")
         self.realtime = realtime
         self.last_bought_code = None
+        self.bought_codes = []
 
         # 매매정지(HALT): 라운드 자체를 열지 않는다. try/finally(_finalize_round) **앞**에서 빠져야
         # 최우선타겟 1회성 소비 같은 라운드 종료 처리도 일어나지 않는다(매수를 안 했으니 소비도 없다).
@@ -202,6 +234,12 @@ class BaseBuyExecutor(ABC):
                 self.wlog.info("[매수] 후보 없음")
                 return
 
+            # 4-N) 분산매수: 빈 칸 수만큼 위에서부터
+            n = self.max_slots()
+            if n > 1:
+                self._run_slots(candidates, balance, premarket, tag, n)
+                return
+
             # 4) 시세 조회 가능한 첫 종목에 매수
             ratio = self.budget_ratio()
             budget = Decimal(balance) * ratio
@@ -217,12 +255,81 @@ class BaseBuyExecutor(ABC):
                     continue
 
                 if self._place_and_settle(cand, price, qty, balance, premarket, tag):
-                    self.last_bought_code = cand.code
+                    self.last_bought_code = cand.code   # 원래 동작 그대로(거부여도 채운다)
+                    if self._last_order_filled:
+                        self.bought_codes.append(cand.code)
                     return   # 체결 완료 → 이번 라운드 종료
 
             self.wlog.info("[매수] 체결 가능한 후보 없음 (후보=%d)", len(candidates))
         finally:
             self._finalize_round(premarket)
+
+    def _run_slots(self, candidates: list, balance, premarket: bool, tag: str, n: int):
+        """분산매수(N칸) 루프. allow_buy 가 채운 계좌 보유(_held_codes·_held_eval)를 쓴다.
+
+        · 빈 칸 = N − 계좌 보유 종목 수. 체결될 때마다 하나씩 채운다.
+        · 칸당 금액 = 라운드 시작 때의 평가 총자산(예수금 + 보유 평가금액) ÷ N.
+          후보마다 min(남은 예수금 × budget_ratio, 칸당 금액) 으로 산다 — 백테스트(bt_wave2_slot_exit)와 같은 정의.
+        · 이미 보유 중인 종목은 다시 사지 않는다(같은 종목 2칸 금지).
+        · 주문이 나갔는데 거부·미체결이면 라운드를 끝낸다(1포지션 루프와 같은 원칙 — 같은 라운드 이중 주문 방지).
+        · 칸당 금액이 1주 가격보다 작으면 그 후보는 건너뛴다. 남은 칸은 현금으로 둔다(하위·비신호 종목으로 채우지 않음).
+        · 남은 예수금이 칸당 금액의 SLOT_MIN_FILL(30%) 미만이면 거기서 멈춘다(자투리로 칸을 채우지 않음).
+        """
+        uid = self.cfg.user_id
+        free = n - len(self._held_codes)
+        cash = Decimal(balance)
+        equity = cash + self._held_eval
+        slot_amt = equity / n
+        ratio = self.budget_ratio()
+        self.wlog.info("[매수] 분산 %d칸 · 보유 %d · 빈 칸 %d · 평가총자산=%s(예수금 %s + 보유평가 %s) · 칸당=%s",
+                       n, len(self._held_codes), free, int(equity), int(cash), int(self._held_eval), int(slot_amt))
+        for cand in candidates:
+            if len(self.bought_codes) >= free:
+                break
+            if cand.code in self._held_codes or cand.code in self.bought_codes:
+                self.wlog.info("[매수] %s 이미 보유 → 다음 후보", cand.code)
+                continue
+            budget = min(cash * ratio, slot_amt)
+            if budget < slot_amt * self.SLOT_MIN_FILL:
+                # 예수금 자투리로 1~2주만 사서 칸을 차지하지 않게 한다. 남은 칸은 현금으로 둔다.
+                self.wlog.info("[매수] 남은 예수금 %s 가 칸당 금액의 %d%% 미만 → 분산 라운드 종료",
+                               int(cash), int(self.SLOT_MIN_FILL * 100))
+                break
+            price = self._resolve_price(cand, premarket)
+            if price is None or price <= 0:
+                continue
+            if budget < price:
+                self.wlog.info("[매수] %s 칸 예산 %s < 1주 %s → 다음 후보", cand.code, int(budget), price)
+                continue
+            qty = self._resolve_slot_qty(cand, price, budget, premarket)
+            if qty < 1:
+                continue
+            self._place_and_settle(cand, price, qty, cash, premarket, tag)
+            if not self._last_order_filled:
+                return   # 주문은 나갔다 — 거부·미체결이면 이번 라운드 종료
+            self.last_bought_code = cand.code
+            self.bought_codes.append(cand.code)
+            cash = Decimal(self.repo.get_wallet_balance(uid))   # 체결 직후 재동기화된 예수금
+            if cash <= 0:
+                break
+        self.wlog.info("[매수] 분산 라운드 종료 · 체결 %d종목%s · 남은 빈 칸 %d",
+                       len(self.bought_codes),
+                       f"({', '.join(self.bought_codes)})" if self.bought_codes else "",
+                       free - len(self.bought_codes))
+
+    def _resolve_slot_qty(self, cand: BuyCandidate, price: Decimal, budget: Decimal,
+                          premarket: bool) -> int:
+        """분산매수 수량 = min(칸 예산 // 가격, 매수가능수량). 매수가능조회가 실패하면 칸 예산 기준."""
+        qty = int(budget // price)
+        max_qty, cash = self.broker.orderable(cand.code, price,
+                                              ord_dvsn="00" if premarket else "01")
+        if max_qty is not None:
+            qty = min(qty, int(max_qty))
+        self.wlog.info("[매수] %s 칸 예산=%s 가격=%s 매수가능=%s(현금 %s) → 수량=%s",
+                       cand.code, int(budget), price, max_qty, cash, qty)
+        if qty < 1:
+            self.wlog.info("[매수] %s 매수 가능 수량 0 → 다음 후보", cand.code)
+        return qty
 
     def _finalize_round(self, premarket: bool):
         """라운드 종료 후 훅(기본 no-op). run() 이 어느 지점에서 끝나든(성공/스킵/거부
@@ -283,6 +390,7 @@ class BaseBuyExecutor(ABC):
         """
         uid = self.cfg.user_id
         code, name = cand.code, cand.name
+        self._last_order_filled = False
 
         if premarket:
             order = self.broker.buy_limit_nxt(code, Decimal(qty), price)
@@ -313,6 +421,7 @@ class BaseBuyExecutor(ABC):
                            code, res.status, res.reason)
             return True   # 주문은 나갔다 — 다음 후보로 넘어가지 않는다
 
+        self._last_order_filled = True
         fill_px = res.avg_price or price
         filled_amount = fill_px * res.filled_qty
         computed_balance = Decimal(balance) - filled_amount

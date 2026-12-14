@@ -16,6 +16,12 @@ BaseBuyExecutor 에서 갈리는 지점은 **후보 선정 하나**뿐이다.
 포지션이 열린다. 그래서 예외로 통과한 라운드는 후보를 그 종목 하나로 좁힌다.
 소비 정책은 그대로 "정규장 라운드 종료 시 1회성"이다(당일만 유효).
 
+분산매수(user_option_reco.max_slots ≥ 2, 2026-12-14): 계좌 보유 종목 수 < N 이면 빈 칸 수만큼 위에서부터 산다.
+  · 최우선타겟은 칸이 남을 때만 산다(칸 초과 예외 없음) — 승격(1순위)·갭 게이트 면제는 그대로.
+  · 프리마켓은 위에서부터 NXT 종목을 사다가 NXT 미대상을 만나면 멈춘다(남은 칸은 09:00).
+  · 실시간 라운드는 지금처럼 계좌 0종목일 때만 열린다(main._maybe_realtime_buy).
+  설계: spec_docs/docs_slot_buy_spec.md
+
 종합순위가 2파 돌파 신호(BUY_RANK_MODE=WAVE2, 2026-10-22~)일 때는 **신호 종목과 최우선타겟만** 산다.
 둘 다 없으면 그날은 매수하지 않는다(사용자 결정 — 신호 없는 날 기존 점수 순 종목으로 폴백하지 않는다).
 """
@@ -61,6 +67,18 @@ class RecoBuyExecutor(BaseBuyExecutor):
         self._priority_code: Optional[str] = None     # 이번 라운드의 최우선타겟 종목코드
         self._priority_only = False                   # 1포지션 예외로 통과한 라운드인지
 
+    MAX_SLOTS_CAP = 20   # 오타(예: 50) 방어용 상한
+
+    def max_slots(self) -> int:
+        """user_option_reco.max_slots. 없거나(NULL) 1 이하·이상값이면 1(= 1포지션)."""
+        meta = getattr(self.strategy, "user_meta", None)
+        raw = getattr(meta, "reco_max_slots", None) if meta else None
+        try:
+            v = int(raw) if raw is not None else 1
+        except (TypeError, ValueError):
+            v = 1
+        return min(max(v, 1), self.MAX_SLOTS_CAP)
+
     def supports_premarket(self) -> bool:
         """NXT 프리마켓(08:00) 선매수 라운드를 쓴다."""
         return True
@@ -83,6 +101,9 @@ class RecoBuyExecutor(BaseBuyExecutor):
         """
         if super().allow_buy():
             return True
+        if self.max_slots() > 1:
+            # 분산매수: 최우선타겟도 빈 칸이 있을 때만 산다(칸 초과 예외 없음 — 2026-12-14 설계 기본값).
+            return False
 
         code = self.repo.get_priority_target(self.cfg.user_id)
         if not code:
@@ -233,6 +254,28 @@ class RecoBuyExecutor(BaseBuyExecutor):
                                    ", ".join(dropped))
                 targets = kept
 
+        # 분산매수: 이미 보유한 종목은 뺀다(같은 종목 2칸 금지). allow_buy 가 계좌 보유를 채워 둔다.
+        if self.max_slots() > 1 and self._held_codes:
+            kept = [t for t in targets if t["stock_code"] not in self._held_codes]
+            if len(kept) != len(targets):
+                self.wlog.info("[매수] 분산매수 · 보유 종목 제외: %s",
+                               ", ".join(t["stock_code"] for t in targets if t not in kept))
+            targets = kept
+
+        if premarket and self.max_slots() > 1:
+            # 위에서부터 NXT 종목만 산다. NXT 미대상을 만나면 멈춘다 — 더 높은 순위 KRX 종목을 두고
+            # 아래 종목이 칸을 먼저 차지하지 않게 한다. 남은 칸은 09:00 정규장에서.
+            head = []
+            for t in targets:
+                if t.get("nxt_flag") != "Y":
+                    self.wlog.info("[매수] %s(%s) NXT 미대상 → 프리마켓은 여기까지(%d건), 나머지는 09:00",
+                                   t.get("stock_name"), t["stock_code"], len(head))
+                    break
+                head.append(t)
+            if not head:
+                return []
+            return [self._to_candidate(t, ymd) for t in head]
+
         if premarket:
             if not targets:
                 self.wlog.info("[매수] 매수타겟 없음")
@@ -294,7 +337,8 @@ class RecoBuyExecutor(BaseBuyExecutor):
             # 여기서 무조건 소비하면 장중에 "내일 아침용"으로 지정해 둔 최우선타겟이
             # 다음 실시간 라운드에서 사지도 않은 채 지워진다 → 실제로 그 종목을 샀을 때만 소비한다.
             if self.realtime and (not self._priority_code
-                                  or self.last_bought_code != self._priority_code):
+                                  or (self._priority_code != self.last_bought_code
+                                      and self._priority_code not in self.bought_codes)):
                 return
             try:
                 if self.repo.clear_priority_target(self.cfg.user_id):

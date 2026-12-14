@@ -159,6 +159,11 @@ class UserOptionMeta:
         # 정규장 중 계좌 보유가 0종목이 되면 가장 최신 매수타겟으로 매수 라운드를 다시 연다.
         self.reco_realtime_buy            = None
 
+        # ── worker 분산매수 칸 수 (None/1 = 1포지션) ──
+        # 2 이상이면 계좌 보유 종목 수가 이 값보다 적을 때 빈 칸 수만큼 매수타겟 위에서부터 산다.
+        # 칸당 금액 = min(예수금, 평가 총자산 ÷ N). docs_slot_buy_spec.md 참고.
+        self.reco_max_slots               = None
+
         # ── EtfSwitchStrategy 파라미터 (None이면 전략 클래스 기본값 사용) ────────
         # ETF_SWITCH: KODEX 코스피100 / 인버스를 **각각 독립적으로** 매매. 30분봉 기준.
         #   진입 = MACD↑ · OBV↑ · MA20↑ · RSI<x  가 confirm_bars 봉 연속

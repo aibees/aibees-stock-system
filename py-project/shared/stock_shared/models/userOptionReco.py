@@ -63,6 +63,7 @@ class UserOptionReco(Base):
     buy_order              = Column(String(255), nullable=True)  # worker 매수타겟 정렬. score:desc,volume:desc 형식
     gap_block_pct          = Column(DECIMAL(6, 4), nullable=True)  # 정규장 매수 시가갭 차단 기준(비율, 0.02=2%). NULL=기본 2%
     realtime_buy           = Column(TINYINT(1), nullable=True)  # 장중 실시간 매수 사용 여부
+    max_slots              = Column(Integer, nullable=True)  # 분산매수 동시 보유 최대 종목 수. NULL·1=1포지션 (sql/stock/010)
 
     created_date = Column(DateTime, nullable=True)
     updated_date = Column(DateTime, nullable=True)
@@ -109,6 +110,7 @@ class UserOptionReco(Base):
         "buy_order",
         "gap_block_pct",
         "realtime_buy",
+        "max_slots",
     )
 
     def to_dict(self):
