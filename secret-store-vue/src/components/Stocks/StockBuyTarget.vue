@@ -39,7 +39,14 @@
                 </div>
 
                 <div v-if="!isLoading && sortedData.length" class="reco-list">
-                    <div v-for="(r, idx) in rows" :key="r.item.stock_code ?? idx" class="reco-item">
+                  <!-- 눌림목 구간종목은 게이트 통과 / 미통과 두 묶음, 그 밖의 탭은 묶음 하나(제목 없음) -->
+                  <template v-for="g in groups" :key="g.key">
+                    <div v-if="g.title" class="grp-head">
+                        <span class="grp-title">{{ g.title }}</span><span class="count">{{ g.rows.length }}</span>
+                        <span class="grp-desc">{{ g.desc }}</span>
+                    </div>
+                    <p v-if="g.title && !g.rows.length" class="grp-empty">{{ g.empty }}</p>
+                    <div v-for="(r, idx) in g.rows" :key="r.item.stock_code ?? idx" class="reco-item">
                         <button type="button" class="reco-row" :class="{ open: expandedCode === r.item.stock_code }"
                             :aria-expanded="expandedCode === r.item.stock_code ? 'true' : 'false'"
                             @click="toggleRow(r.item.stock_code)">
@@ -64,7 +71,18 @@
                             <DayCandle v-else mini class="candle" :open="r.item.open" :high="r.item.high" :low="r.item.low"
                                 :close="r.item.close" :close-label="priceLabel" />
                             <!-- 7개 조건: 윗줄 아래 전체 폭 한 줄로 "이름 + 충족/미달" (✓ 기호 대신 글자 — 가독성 피드백 2026-10-11) -->
-                            <span class="conds" :aria-label="`조건 ${r.summary.pass}/${r.summary.total} 충족`">
+                            <!-- 눌림목 구간종목: 2파 신호 수치 4칸 + 게이트 결과 한 줄 -->
+                            <span v-if="source === 'wave2'" class="conds w2">
+                                <span v-for="f in r.w2" :key="f.name" class="cond on">
+                                    <span class="cond-name">{{ f.name }}</span>
+                                    <span class="cond-state">{{ f.value }}</span>
+                                </span>
+                            </span>
+                            <span v-if="source === 'wave2'" class="gate-line" :class="{ pass: r.item.gate_pass === 'Y' }">
+                                게이트 {{ r.item.gate_note || (r.item.gate_pass === 'Y' ? '통과' : '미통과') }}<template
+                                    v-if="r.item.composite_rank_no"> · 프리미엄 {{ r.item.composite_rank_no }}위</template>
+                            </span>
+                            <span v-else class="conds" :aria-label="`조건 ${r.summary.pass}/${r.summary.total} 충족`">
                                 <span v-for="c in r.summary.rows" :key="c.key" class="cond" :class="{ on: c.pass }">
                                     <span class="cond-name">{{ COND_NAMES[c.key] ?? c.head }}</span>
                                     <span class="cond-state">{{ c.pass ? '충족' : '미달' }}</span>
@@ -105,8 +123,16 @@
                                     </li>
                                 </ul>
                             </div>
+                            <!-- 눌림목 구간종목: 게이트 판정 근거 -->
+                            <ul v-if="source === 'wave2'" class="cs-list">
+                                <li v-for="c in r.gateRows" :key="c.label" class="cs-row" :class="{ off: !c.pass }">
+                                    <span class="cs-label">{{ c.label }}</span>
+                                    <span class="cs-value">{{ c.value }}</span>
+                                    <span class="cs-state">{{ c.pass ? '충족' : '미달' }}</span>
+                                </li>
+                            </ul>
                             <!-- 조건 목록(홈과 같은 모양): 거래량 두 줄은 실제 수치 -->
-                            <ul class="cs-list">
+                            <ul v-else class="cs-list">
                                 <li v-for="c in r.summary.rows" :key="c.key" class="cs-row" :class="{ off: !c.pass }">
                                     <span class="cs-label">{{ detailLabel(c.label) }}</span>
                                     <span class="cs-value">{{ isStatusText(c.value) ? '' : c.value }}</span>
@@ -139,7 +165,7 @@
                             </div>
                         </div>
                     </div>
-
+                  </template>
                 </div>
 
                 <div v-else-if="isLoading" class="reco-list">
@@ -148,6 +174,7 @@
 
                 <div v-else class="empty-box">
                     <p v-if="source === 'premium'">이 날짜에는 프리미엄 추천이 없어요. 시장 상황에 따라 매수를 쉬는 날일 수 있어요.</p>
+                    <p v-else-if="source === 'wave2'">이 날짜에는 눌림목 구간종목(2파 신호)이 없어요.</p>
                     <p v-else>분석된 데이터가 없습니다. 날짜를 변경해 보세요.</p>
                 </div>
             </section>
@@ -237,9 +264,11 @@ const userLevel = computed(() => {
     return recoLevel();
 });
 
+// 눌림목 구간종목(2026-12-14) = 그날 2파 신호 전체. 그중 실전 게이트(변동성 상위 1/3·시장 폭 40%)를 통과해
+// 순위가 붙은 종목이 프리미엄(워커가 사는 목록)이다. 프리미엄과 같은 열람 단계.
 const TABS = computed(() => [
     { key: 'basic', label: '베이직' },
-    ...(userLevel.value >= 2 ? [{ key: 'premium', label: '프리미엄' }] : []),
+    ...(userLevel.value >= 2 ? [{ key: 'premium', label: '프리미엄' }, { key: 'wave2', label: '눌림목 구간종목' }] : []),
 ]);
 const source = ref('basic');
 const selectSource = (key) => {
@@ -248,7 +277,7 @@ const selectSource = (key) => {
     getStockMainData();
 };
 
-const RANK_KEY = { basic: 'rank_no', premium: 'composite_rank_no' };
+const RANK_KEY = { basic: 'rank_no', premium: 'composite_rank_no', wave2: null };   // wave2 는 서버 순서(게이트 통과 → 거래량 배수)
 const sortNum = (v) => {
     if (v === null || v === undefined || v === '') return null;
     const n = Number(v);
@@ -256,6 +285,7 @@ const sortNum = (v) => {
 };
 const sortedData = computed(() => {
     const key = RANK_KEY[source.value];
+    if (!key) return [...resultData.value];
     return [...resultData.value].sort((a, b) => {
         const va = sortNum(a[key]);
         const vb = sortNum(b[key]);
@@ -305,6 +335,8 @@ const rows = computed(() =>
             item, chg, chgShort: shortChange(chg), summary: conditionSummary(item),
             capShort: formatCapShort(item.market_cap), market: marketInfo(item),
             recentBars: (item.chart_data || []).slice(-RECENT_BARS),
+            w2: source.value === 'wave2' ? w2Facts(item) : [],
+            gateRows: source.value === 'wave2' ? gateRows(item) : [],
             facts: [
                 // 수급은 고급 정보 — 기본 단계는 서버가 값을 주지 않으므로 칸도 그리지 않는다
                 ...(userLevel.value >= 2 ? [
@@ -316,6 +348,37 @@ const rows = computed(() =>
             ],
         };
     }));
+
+/* ── 눌림목 구간종목: 2파 신호 수치·게이트 근거 ── */
+const fixed = (v, d = 2) => (numOrNull(v) === null ? '–' : Number(v).toFixed(d));
+const pctText = (v, d = 0) => (numOrNull(v) === null ? '–' : `${(Number(v) * 100).toFixed(d)}%`);
+const w2Facts = (it) => [
+    { name: '거래량', value: numOrNull(it.vol_ratio) === null ? '–' : `${fixed(it.vol_ratio, 1)}배` },
+    { name: '되돌림', value: fixed(it.retr) },
+    { name: '고점까지', value: numOrNull(it.to_h1) === null ? '–' : `+${pctText(it.to_h1)}` },
+    { name: '변동성', value: numOrNull(it.vol_pct) === null ? '–' : `상위 ${Math.max(1, Math.round((1 - Number(it.vol_pct)) * 100))}%` },
+];
+const GATE_MIN_VOL = 2 / 3, GATE_MIN_BREADTH = 0.4;   // 표시용 기준 문구(판정은 배치가 한 값 gate_pass 를 쓴다)
+const gateRows = (it) => [
+    { label: '시장 폭(종가 > 20일선 비율)', value: `${pctText(it.breadth)} · 기준 ${pctText(GATE_MIN_BREADTH)} 이상`,
+      pass: numOrNull(it.breadth) === null || Number(it.breadth) >= GATE_MIN_BREADTH },
+    { label: '20일 변동성 백분위', value: `${fixed(it.vol_pct)} · 기준 상위 1/3`,
+      pass: numOrNull(it.vol_pct) !== null && Number(it.vol_pct) >= GATE_MIN_VOL - 1e-4 },
+    { label: '1파 고점 이후', value: it.since_h1 != null ? `${it.since_h1}봉` : '–', pass: true },
+    { label: '프리미엄 순위', value: it.composite_rank_no ? `${it.composite_rank_no}위` : '없음', pass: !!it.composite_rank_no },
+];
+
+const groups = computed(() => {
+    if (source.value !== 'wave2') return [{ key: 'all', title: null, rows: rows.value }];
+    const pass = rows.value.filter(r => r.item.gate_pass === 'Y');
+    const fail = rows.value.filter(r => r.item.gate_pass !== 'Y');
+    return [
+        { key: 'pass', title: '게이트 통과', rows: pass, desc: '프리미엄 후보',
+          empty: '게이트를 통과한 종목이 없어요. 오늘은 매수를 쉬는 날이에요.' },
+        { key: 'fail', title: '2파 신호', rows: fail, desc: '게이트 미통과',
+          empty: '게이트에서 걸러진 종목이 없어요.' },
+    ];
+});
 
 /* ── 아코디언: 한 번에 하나만 펼침 ── */
 const expandedCode = ref(null);
@@ -397,6 +460,9 @@ const toggleChart = (code) => {
 
 /* ── 베이직 · 프리미엄 탭(2026-11-25): 글자 탭 + 밑줄. 선택된 탭 옆에 종목 수 ── */
 .src-tabs {
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
     display: flex;
     gap: 20px;
     margin-bottom: 12px;
@@ -453,6 +519,19 @@ const toggleChart = (code) => {
     flex-direction: column;
 }
 .reco-item { border-bottom: 1px solid var(--sc-border); }
+/* 눌림목 구간종목 묶음 제목(게이트 통과 / 2파 신호) */
+.grp-head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 18px 0 8px;
+    border-bottom: 1px solid var(--sc-border);
+    .grp-title { font-size: 15px; font-weight: 700; color: var(--sc-text); }
+    .count { font-size: 15px; font-weight: 700; color: var(--sc-point-ink); }
+    .grp-desc { font-size: 12px; color: var(--sc-text-sub); }
+    &:first-child { padding-top: 6px; }
+}
+.grp-empty { margin: 0; padding: 16px 0; font-size: 13px; color: var(--sc-text-sub); border-bottom: 1px solid var(--sc-border); }
 
 /* 줄 칸 나눔: 윗줄 = 종목 | 현재가 | 작은 봉, 아랫줄 = 7개 조건(전체 폭). 머리글(.reco-cols)은 윗줄과 같은 값. */
 .reco {
@@ -551,6 +630,16 @@ const toggleChart = (code) => {
     }
     .more-chev { transition: transform .15s ease; }
     &.open .more-chev { transform: rotate(180deg); }
+    .conds.w2 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .conds.w2 .cond-state { color: var(--sc-text); font-weight: 600; }
+    // 게이트 결과 — 통과는 빨강 굵게, 미통과는 회색(뱃지 없이 글자색만)
+    .gate-line {
+        grid-column: 1 / -1;
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--sc-text-mute);
+        &.pass { color: var(--sc-up); font-weight: 700; }
+    }
     .cond-state { font-size: 13px; font-weight: 400; color: var(--sc-text-mute); }    // 미달: 회색 보통
     .cond.on .cond-state { color: var(--sc-up); font-weight: 700; }               // 충족: 빨강 볼드
 

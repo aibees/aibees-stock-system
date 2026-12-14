@@ -3,6 +3,7 @@ import pandas as pd
 
 from stock_shared.dao.tradeBuyTargetStockDao import TradeBuyTargetStockDao
 from stock_shared.dao.tradeBuyTargetBasicDao import TradeBuyTargetBasicDao
+from stock_shared.dao.tradeBuyTargetWave2Dao import TradeBuyTargetWave2Dao
 from stock_shared.reco_algo import merge_reco_sources
 from stock_shared.dao.tradeBuyTargetChartDao import TradeBuyTargetChartDao
 from stock_shared.dao.masterStockDao import MasterStockDao
@@ -36,6 +37,7 @@ class StockService:
     def __init__(self, bar_source=None):
         self.buyTargetStockDaoImpl = TradeBuyTargetStockDao()
         self.buyTargetBasicDaoImpl = TradeBuyTargetBasicDao()
+        self.buyTargetWave2DaoImpl = TradeBuyTargetWave2Dao()
         self.buyTargetChartDaoImpl = TradeBuyTargetChartDao()
         self.masterStockDaoImpl = MasterStockDao()
         self.investorDaoImpl = StockInvestorDailyDao()
@@ -62,10 +64,14 @@ class StockService:
 
         source 로 한 테이블만 읽을 수 있다(비밀상회 매수추천 화면의 베이직·프리미엄 탭, 2026-11-25).
           'basic'   → trade_buy_target_basic 만 / 'premium' → trade_buy_target_stock 만 / None → 둘 다 합침(기존)
+          'wave2'   → trade_buy_target_wave2(눌림목 구간종목 — 2파 신호 전체 + 게이트 결과, 2026-12-14)
         ymd 미지정이면 그 테이블의 가장 최근 영업일을 쓴다.
         """
-        if source not in (None, 'basic', 'premium'):
-            raise ValueError(f"source 는 basic·premium 중 하나여야 합니다: {source}")
+        if source not in (None, 'basic', 'premium', 'wave2'):
+            raise ValueError(f"source 는 basic·premium·wave2 중 하나여야 합니다: {source}")
+        if source == 'wave2':
+            day = ymd.get(Literal.YMD) or self.buyTargetWave2DaoImpl.select_latest_ymd(session)
+            return self._decorate(session, self.buyTargetWave2DaoImpl.select_daily(session, day), lite)
         use_main = source in (None, 'premium')
         use_basic = source in (None, 'basic')
         # ymd 미지정이면 두 테이블 중 더 최근 영업일을 쓴다(한쪽만 비는 날에도 다른 쪽이 나오게).
@@ -76,7 +82,10 @@ class StockService:
 
         main_rows = self.buyTargetStockDaoImpl.select_trade_buy_target_daily(session, ymd) if use_main else []
         basic_rows = self.buyTargetBasicDaoImpl.select_daily(session, ymd.get(Literal.YMD)) if use_basic else []
-        results = merge_reco_sources(main_rows, basic_rows)
+        return self._decorate(session, merge_reco_sources(main_rows, basic_rows), lite)
+
+    def _decorate(self, session, results: list, lite: bool) -> list:
+        """목록 공통 부가정보 — 간이차트·시가총액·수급·업종명. 전 종목이 같은 날짜라고 본다."""
         if not results:
             return results
 

@@ -288,6 +288,10 @@ class StockBuyCheckJob(Job):
             self.session.rollback()
             print(f"[2단계 top10 저장 실패, watch 게이트 결과는 유지됨] {e}", flush=True)
 
+        # ── 눌림목 구간종목: 2파 신호 전체 + 게이트 결과(화면 표시용 별도 테이블, 2026-12-14) ──
+        #   실전 게이트·순위 산정(_select_top10)과 별개다. 실패해도 배치는 계속된다.
+        self._save_wave2_signals(wave2_pool, wave2_universe, composite_top10, ymd)
+
         # ── 메인 스레드: 후보 전체 모은 뒤 랭크 산정 → 한 번에 저장 ──
         #   기본 단계(옛 기계식 watch 게이트)는 항상 저장하되, 워커가 읽는 trade_buy_target_stock 이 아니라
         #   별도 테이블 trade_buy_target_basic 에 저장한다(매매 경로와 분리). 서버(RecoLevel)가 기본 단계 목록으로 쓴다.
@@ -381,6 +385,64 @@ class StockBuyCheckJob(Job):
         top = self._compute_composite_top10(composite_pool, ymd)
         print(f"[종합순위] MOMENTUM — {len(top)}건", flush=True)
         return top
+
+    def _save_wave2_signals(self, wave2_pool: list, wave2_universe: list, composite_top10: list, ymd: str) -> None:
+        """눌림목 구간종목(trade_buy_target_wave2) 저장 — 그날 2파 신호 전체에 실전 게이트 결과를 붙인다.
+
+        게이트를 다시 걸지 않는다. gate_pool 을 하한 0 으로 불러 **종목별 변동성 백분위·시장 폭 값만** 얻고,
+        통과 여부는 실전과 같은 기준값(_setting_float)과 비교해 표시한다. 실제로 사는 목록(composite_rank_no)은
+        _select_top10 결과를 그대로 옮겨 적는다. 이 함수는 실전 매매 경로에 아무것도 쓰지 않는다.
+        """
+        try:
+            min_vol = self._setting_float('WAVE2_MIN_VOL_PCT', WAVE2_MIN_VOL_PCT_DEFAULT)
+            min_br = self._setting_float('WAVE2_MIN_BREADTH', WAVE2_MIN_BREADTH_DEFAULT)
+            scored, info = wave2_breakout.gate_pool(wave2_pool, wave2_universe or [], 0.0, 0.0)
+            pct_map = {r['stock_code']: r.get('vol_pct') for r in scored}
+            breadth = info['breadth']
+            ranks = ({r['stock_code']: r['composite_rank_no'] for r in composite_top10 or []}
+                     if self._buy_rank_mode() == 'WAVE2' else {})
+            rows = []
+            for r in wave2_pool:
+                code = r['stock_code']
+                pct = pct_map.get(code)
+                if breadth is None:
+                    passed, note = True, '통과(모집단 없음 · 게이트 생략)'
+                elif breadth < min_br:
+                    passed, note = False, '시장 폭 미달'
+                elif pct is None:
+                    passed, note = False, '변동성 값 없음'
+                elif pct < min_vol:
+                    passed, note = False, '변동성 미달'
+                else:
+                    passed, note = True, '통과'
+                if passed and code not in ranks:
+                    note = f'{note} · 순위 {WAVE2_TOP_N}위 밖'
+                ts = r.get('today_stock') or {}
+                rows.append({
+                    'ymd': ymd, 'stock_code': code, 'stock_name': r['stock_name'],
+                    'open': ts.get('open'), 'high': ts.get('high'), 'low': ts.get('low'),
+                    'close': ts.get('close', r['close']), 'volume': ts.get('volume'), 'rate': ts.get('rate'),
+                    'vol_ratio': round(float(r['vol_ratio']), 4),
+                    'retr': round(float(r['retr']), 4) if r.get('retr') is not None else None,
+                    'since_h1': r.get('since_h1'),
+                    'to_h1': round(float(r['to_h1']), 4) if r.get('to_h1') is not None else None,
+                    'vol_pct': round(float(pct), 4) if pct is not None else None,
+                    'breadth': round(float(breadth), 4) if breadth is not None else None,
+                    'gate_pass': 'Y' if passed else 'N', 'gate_note': note,
+                    'composite_rank_no': ranks.get(code),
+                    'shape_proba': round(float(r['proba']), 4) if r.get('proba') is not None else None,
+                })
+            self.stockServiceImpl.replace_wave2_signals(self.session, ymd, rows)
+            # 미니 차트 — 같은 날 차트 테이블에 없는 종목만 보태진다(upsert, 이미 있으면 같은 값)
+            self.stockServiceImpl.save_buy_target_chart_bulk(
+                self.session, [{'ymd': ymd, 'stock_code': r['stock_code'], 'chart_data': r.get('chart_data')}
+                               for r in wave2_pool])
+            self.session.commit()
+            print(f"눌림목 구간종목 저장: 2파 신호 {len(rows)}건 · 게이트 통과 "
+                  f"{sum(1 for x in rows if x['gate_pass'] == 'Y')}건", flush=True)
+        except Exception as e:
+            self.session.rollback()
+            print(f"[눌림목 구간종목 저장 실패 — 매수추천은 계속 진행] {e}", flush=True)
 
     @staticmethod
     def _compute_wave2_top10(wave2_pool: list, ymd: str) -> list:
@@ -631,6 +693,8 @@ class StockBuyCheckJob(Job):
                         'proba': shape_proba,
                         'vol_ratio': w2['vol_ratio'],
                         'vol20': ustat['vol20'] if ustat else None,
+                        # 눌림목 구간종목 화면 표시용(게이트·순위 산정에는 쓰지 않는다)
+                        'retr': w2['retr'], 'since_h1': w2['since_h1'], 'to_h1': w2['to_h1'],
                         'action_type': result['action_type'],
                         'today_stock': result['todayStock'],
                         'indicator': result['indicator'],

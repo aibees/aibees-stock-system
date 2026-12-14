@@ -143,7 +143,7 @@
             <section v-if="isWorker" class="priority-hero" aria-label="오늘의 최우선 타겟">
                 <div class="ph-top">
                     <span class="ph-label">오늘의 최우선 타겟</span>
-                    <button v-if="isLoggedIn && sortedData.length" type="button" class="ph-change" @click="sheetOpen = true">
+                    <button v-if="isLoggedIn && pickData.length" type="button" class="ph-change" @click="sheetOpen = true">
                         {{ priorityTarget ? '다른 타겟' : '타겟 고르기' }} ▾
                     </button>
                 </div>
@@ -184,7 +184,7 @@
                     <p class="ph-empty">
                         {{ isLoggedIn ? '추천 종목 중 하나를 최우선 타겟으로 정해 두면 여기에 보여드려요.' : '로그인하면 추천 종목 중 최우선 타겟을 직접 정할 수 있어요.' }}
                     </p>
-                    <button v-if="isLoggedIn && sortedData.length" type="button" class="ph-cta" @click="sheetOpen = true">타겟 고르기</button>
+                    <button v-if="isLoggedIn && pickData.length" type="button" class="ph-cta" @click="sheetOpen = true">타겟 고르기</button>
                     <button v-else-if="!isLoggedIn" type="button" class="ph-cta" @click="router.push('/login')">로그인</button>
                 </template>
             </section>
@@ -194,7 +194,7 @@
             <section class="reco" aria-label="추천 종목">
                 <div class="list-head">
                     <h2>추천 종목 <span class="count">{{ sortedData.length }}</span></h2>
-                    <div class="list-tools">
+                    <div v-if="homeSource !== 'wave2'" class="list-tools">
                         <button type="button" class="dir-btn" @click="toggleSortDir"
                             :aria-label="`정렬 방향: ${sortDir === 'desc' ? currentSort.descLabel : currentSort.ascLabel}`"
                             :title="sortDir === 'desc' ? currentSort.descLabel : currentSort.ascLabel">
@@ -204,7 +204,13 @@
                     </div>
                 </div>
                 <!-- 정렬 기준: 가로로 넘기는 칩(방향은 위 ↑ 버튼) -->
-                <SortChips v-model="sortKey" :options="SORT_OPTIONS" @change="onSortKeyChange" />
+                <!-- 베이직 · 프리미엄 · 눌림목 구간종목(로그인 사용자, 매수추천 화면과 같은 탭 — 2026-12-14) -->
+                <div v-if="HOME_TABS.length > 1" class="src-tabs" role="tablist" aria-label="추천 종류">
+                    <button v-for="t in HOME_TABS" :key="t.key" type="button" role="tab" class="src-tab"
+                        :class="{ on: homeSource === t.key }" :aria-selected="homeSource === t.key ? 'true' : 'false'"
+                        @click="selectHomeSource(t.key)">{{ t.label }}</button>
+                </div>
+                <SortChips v-if="homeSource !== 'wave2'" v-model="sortKey" :options="SORT_OPTIONS" @change="onSortKeyChange" />
 
                 <div v-if="!isLoading && rows.length" class="reco-list">
                     <div v-for="(r, idx) in rows" :key="r.item.stock_code ?? idx" class="reco-item">
@@ -229,7 +235,19 @@
                         <div v-if="expandedCode === r.item.stock_code" class="reco-detail">
                             <!-- 조건 요약: 7개 조건 목록(거래량 두 줄은 실제 수치) -->
                             <div class="cond-sum">
-                                <ul class="cs-list">
+                                <ul v-if="homeSource === 'wave2'" class="cs-list">
+                                    <li class="cs-row" :class="{ off: r.item.gate_pass !== 'Y' }">
+                                        <span class="cs-mark" aria-hidden="true">{{ r.item.gate_pass === 'Y' ? '✓' : '–' }}</span>
+                                        <span class="cs-label">게이트</span>
+                                        <span class="cs-value">{{ r.item.gate_note || '–' }}<template v-if="r.item.composite_rank_no"> · 프리미엄 {{ r.item.composite_rank_no }}위</template></span>
+                                    </li>
+                                    <li v-for="f in w2Facts(r.item)" :key="f.name" class="cs-row">
+                                        <span class="cs-mark" aria-hidden="true">·</span>
+                                        <span class="cs-label">{{ f.name }}</span>
+                                        <span class="cs-value">{{ f.value }}</span>
+                                    </li>
+                                </ul>
+                                <ul v-else class="cs-list">
                                     <li v-for="c in r.summary.rows" :key="c.label" class="cs-row" :class="{ off: !c.pass }">
                                         <span class="cs-mark" aria-hidden="true">{{ c.pass ? '✓' : '–' }}</span>
                                         <span class="cs-label">{{ c.label }}</span>
@@ -275,7 +293,9 @@
                 </div>
 
                 <div v-else class="empty-box">
-                    <p>분석된 데이터가 없습니다. 날짜를 변경해 보세요.</p>
+                    <p v-if="homeSource === 'premium'">이 날짜에는 프리미엄 추천이 없어요. 시장 상황에 따라 매수를 쉬는 날일 수 있어요.</p>
+                    <p v-else-if="homeSource === 'wave2'">이 날짜에는 눌림목 구간종목(2파 신호)이 없어요.</p>
+                    <p v-else>분석된 데이터가 없습니다. 날짜를 변경해 보세요.</p>
                 </div>
             </section>
 
@@ -301,7 +321,7 @@
                             </button>
                         </div>
                         <ul class="sheet-list">
-                            <li v-for="(item, i) in sortedData" :key="item.stock_code">
+                            <li v-for="(item, i) in pickData" :key="item.stock_code">
                                 <button type="button" class="sheet-item" :class="{ on: item.stock_code === priorityTarget }" @click="selectPriority(item.stock_code)">
                                     <span class="si-rank">{{ String(i + 1).padStart(2, '0') }}</span>
                                     <span class="si-name">{{ item.stock_name }} <em>{{ item.stock_code }}</em></span>
@@ -537,20 +557,59 @@ const pctText = (v) => {
 };
 const mdText = (ymd) => `${Number(String(ymd).slice(4, 6))}/${Number(String(ymd).slice(6, 8))}`;
 
+/* ── 홈 추천 목록: 베이직 · 프리미엄 · 눌림목 구간종목 탭(2026-12-14) ──
+ * 예전엔 합친 목록(/buy-target)에서 고급 이상이면 reco_stages 2(프리미엄 + 모델 확률 + 외국인·기관 순매수)만 남겨
+ * 프리미엄이 없는 날(대부분)은 목록이 비었고 베이직은 아예 안 보였다. 이제 로그인 사용자는 매수추천 화면처럼
+ * 테이블별 API(/buy-target/table)로 탭마다 따로 읽는다. 비로그인은 그 API 를 못 쓰므로 예전 경로(서버가 베이직만 준다).
+ * 최우선타겟 시트·히어로는 탭과 무관하게 프리미엄 목록(워커가 사는 목록)에서 고른다 — 다른 목록 종목은 워커가 사지 않는다. */
+const HOME_TABS = computed(() => (isLoggedIn.value ? [
+    { key: 'basic', label: '베이직' },
+    ...(recoLv >= 2 ? [{ key: 'premium', label: '프리미엄' }, { key: 'wave2', label: '눌림목 구간종목' }] : []),
+] : []));
+const homeSource = ref('basic');
+const premiumData = ref([]);
+const DEFAULT_SORT = { basic: 'rank_no', premium: 'composite_rank_no' };
+const selectHomeSource = (key) => {
+    if (homeSource.value === key) return;
+    homeSource.value = key;
+    if (DEFAULT_SORT[key] && SORT_OPTIONS.some(o => o.key === DEFAULT_SORT[key])) {
+        sortKey.value = DEFAULT_SORT[key];
+        sortDir.value = 'asc';
+    }
+    getStockMainData();
+};
+
+const fetchTable = async (source, ymd) => {
+    const { data } = await aibeesApi.get('/api/v1/stocks/buy-target/table', { params: { ymd, source } });
+    return Array.isArray(data?.data) ? data.data : [];
+};
+
 const getStockMainData = async () => {
     isLoading.value = true;
+    const ymd = selectedDate.value.replaceAll('-', '');
     try {
-        const searchParam = { 'ymd': selectedDate.value.replaceAll('-', '') };
-        const { data } = await aibeesApi.get('/api/v1/stocks/buy-target', { params: searchParam });
-
-        // 홈 목록은 열람 가능한 알고리즘 중 상위 것만: 고급 이상이면 고급(2파) 목록, 아니면 기본 목록(서버가 기본 종목만 내려준다).
-        const rows = data.data.length == 0 ? [] : data.data;
-        resultData.value = recoLv >= 2 ? rows.filter(r => (r.reco_stages ?? []).includes(2)) : rows;
+        if (!isLoggedIn.value) {
+            const { data } = await aibeesApi.get('/api/v1/stocks/buy-target', { params: { ymd } });
+            resultData.value = Array.isArray(data?.data) ? data.data : [];
+        } else {
+            resultData.value = await fetchTable(homeSource.value, ymd);
+        }
     } catch (e) {
         console.error(e);
+        resultData.value = [];
     }
     finally {
         isLoading.value = false;
+    }
+    // 최우선타겟 후보 = 프리미엄(워커가 사는 목록). 매매 사용자만 읽는다.
+    if (isWorker.value && recoLv >= 2) {
+        try {
+            premiumData.value = homeSource.value === 'premium' ? resultData.value : await fetchTable('premium', ymd);
+        } catch (e) {
+            premiumData.value = [];
+        }
+    } else {
+        premiumData.value = [];
     }
 };
 
@@ -583,7 +642,7 @@ const SORT_OPTIONS = recoLv >= 2 ? SORT_ALL : SORT_ALL.filter(o => !ADVANCED_SOR
 
 // 2026-09 세션 후속: watch 게이트와 병행하는 2단계(top10→모멘텀 재정렬) 방식이 실전
 // 시뮬레이션에서 재현성 있게 우수해 기본 정렬을 composite_rank_no 로 승격(고급 이상). 기본 단계는 추천순위.
-const sortKey = ref(recoLv >= 2 ? 'composite_rank_no' : 'rank_no');
+const sortKey = ref('rank_no');   // 첫 탭은 베이직(추천순위). 프리미엄 탭으로 바꾸면 종합 순위(selectHomeSource)
 const sortDir = ref('asc');
 
 const currentSort = computed(
@@ -604,6 +663,7 @@ const sortNum = (v) => {
 };
 
 const sortedData = computed(() => {
+    if (homeSource.value === 'wave2') return [...resultData.value];   // 서버 순서(게이트 통과 → 거래량 배수)
     const key = sortKey.value;
     const desc = sortDir.value === 'desc';
     return [...resultData.value].sort((a, b) => {
@@ -647,8 +707,21 @@ const priorityTarget = ref(null);     // 현재 지정된 stock_code (없으면 
 const priorityTargetName = ref('');   // 위 종목명 — 다른 날짜에서 지정된 경우 표시용
 const sheetOpen = ref(false);
 
+// 최우선타겟 시트 목록 = 프리미엄(종합순위 순)
+const pickData = computed(() => [...premiumData.value].sort(
+    (a, b) => (sortNum(a.composite_rank_no) ?? 99) - (sortNum(b.composite_rank_no) ?? 99)));
+
+/* ── 눌림목 구간종목 상세 수치(매수추천 화면과 같은 표기) ── */
+const w2Num = (v, d) => (numOrNull(v) === null ? '–' : Number(v).toFixed(d));
+const w2Facts = (it) => [
+    { name: '거래량', value: numOrNull(it.vol_ratio) === null ? '–' : `${w2Num(it.vol_ratio, 1)}배 (20일 평균 대비)` },
+    { name: '되돌림', value: w2Num(it.retr, 2) },
+    { name: '1파 고점까지', value: numOrNull(it.to_h1) === null ? '–' : `+${(Number(it.to_h1) * 100).toFixed(0)}%` },
+    { name: '변동성', value: numOrNull(it.vol_pct) === null ? '–' : `상위 ${Math.max(1, Math.round((1 - Number(it.vol_pct)) * 100))}%` },
+];
+
 const priorityItem = computed(() =>
-    priorityTarget.value ? sortedData.value.find(i => i.stock_code === priorityTarget.value) ?? null : null);
+    priorityTarget.value ? pickData.value.find(i => i.stock_code === priorityTarget.value) ?? null : null);
 
 const loadPriorityTarget = async () => {
     if (!isLoggedIn.value || !isWorker.value) return;   // 게스트·비대상 사용자는 부르지 않는다
@@ -1052,6 +1125,34 @@ const toggleChart = (code) => {
     .count { color: var(--sc-point-ink); }
 }
 .list-tools { display: flex; align-items: center; gap: 4px; }
+/* ── 베이직 · 프리미엄 · 눌림목 구간종목 탭(매수추천 화면과 같은 모양, 2026-12-14) ── */
+.src-tabs {
+    display: flex;
+    gap: 18px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--sc-border);
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
+}
+.src-tab {
+    position: relative;
+    height: 40px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--sc-text-sub);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    &.on {
+        color: var(--sc-text);
+        font-weight: 700;
+        &::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--sc-text); }
+    }
+}
 
 .dir-btn {
     width: 40px;

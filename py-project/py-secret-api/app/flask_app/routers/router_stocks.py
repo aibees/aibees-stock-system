@@ -3,7 +3,7 @@
 
     GET /api/v1/stocks/id/<stock_code>/finance   개별종목 재무지표 — API 는 KIS 를 부르지 않는다(2026-12-07). AI 워커가 채운 캐시
                                                   (stock_finance_snapshot)를 읽고, 없거나 10분 지났으면 finance 작업을 넣는다.
-    GET /api/v1/stocks/buy-target/table?source=basic|premium&ymd=   매수추천을 테이블 하나에서만(베이직·프리미엄 탭)
+    GET /api/v1/stocks/buy-target/table?source=basic|premium|wave2&ymd=   매수추천을 테이블 하나에서만(베이직·프리미엄·눌림목 탭)
 시세 출처는 KIS(장중 봉 포함, KIS_ENABLED=false·키 없음이면 DB 일봉) — KisBarSource.
 최우선타겟(/buy-target/priority)은 router_priority_target.
 """
@@ -49,6 +49,7 @@ def select_stock_finance(stock_code):
 #   GET /buy-target/table?source=basic|premium&ymd=YYYYMMDD
 #     basic   → trade_buy_target_basic(기본 알고리즘)
 #     premium → trade_buy_target_stock(2파 종합순위 — 워커가 사는 목록. 테이블 그대로, 고급 단계의 shape 하한은 걸지 않는다)
+#     wave2   → trade_buy_target_wave2(눌림목 구간종목 — 2파 신호 전체 + 실전 게이트 결과, 2026-12-14). 프리미엄과 같은 열람 단계
 #   공용 /buy-target 과 같은 열람 규칙: 프리미엄은 고급 단계(RECO_ADVANCED·WORKER_USER) 이상만,
 #   기본 단계 사용자에게는 고급 전용 필드(RecoLevel.ADVANCED_ONLY_FIELDS)를 지운다.
 _roleMenuDao = RoleMenuDao()
@@ -58,14 +59,14 @@ _roleMenuDao = RoleMenuDao()
 @require_auth
 def select_buy_target_by_table():
     source = request.args.get('source')
-    if source not in ('basic', 'premium'):
-        return ApiResponse.error("source 는 basic 또는 premium 이어야 합니다.", status=400)
+    if source not in ('basic', 'premium', 'wave2'):
+        return ApiResponse.error("source 는 basic·premium·wave2 중 하나여야 합니다.", status=400)
     lite = request.args.get("lite") in ("1", "true", "Y")
     try:
         auth_ids = _roleMenuDao.select_user_auth_ids(g.db, g.current_user_id)
         features = with_extra_features(g.db, g.current_user_id, _roleMenuDao.select_features_for_user(g.db, auth_ids))
         level = RecoLevel.user_level(auth_ids, features)
-        if source == 'premium' and level < RecoLevel.LEVEL_ADVANCED:
+        if source in ('premium', 'wave2') and level < RecoLevel.LEVEL_ADVANCED:
             return ApiResponse.error("프리미엄 추천을 볼 권한이 없습니다.", status=403)
 
         rows = stockServiceImpl.get_buy_target_stock_list(

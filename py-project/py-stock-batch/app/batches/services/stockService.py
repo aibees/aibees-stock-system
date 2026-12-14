@@ -2,6 +2,7 @@ from stock_shared.dao.masterStockDao import MasterStockDao
 from stock_shared.dao.tradeBuyTargetStockDao import TradeBuyTargetStockDao
 from stock_shared.dao.tradeBuyTargetChartDao import TradeBuyTargetChartDao
 from stock_shared.dao.tradeBuyTargetBasicDao import TradeBuyTargetBasicDao
+from stock_shared.dao.tradeBuyTargetWave2Dao import TradeBuyTargetWave2Dao
 from stock_shared.strategy import scoring
 
 
@@ -12,6 +13,7 @@ class StockService:
         self.tradeBuyTargetStockDaoImpl = TradeBuyTargetStockDao()
         self.tradeBuyTargetBasicDaoImpl = TradeBuyTargetBasicDao()
         self.tradeBuyTargetChartDaoImpl = TradeBuyTargetChartDao()
+        self.tradeBuyTargetWave2DaoImpl = TradeBuyTargetWave2Dao()
 
     def get_stock_master_list(self, session, search_type: str) -> list:
 
@@ -58,6 +60,12 @@ class StockService:
     def save_composite_top10(self, session, data: list) -> None:
         """2단계(top10→모멘텀 재정렬)/2파 종합순위 결과 upsert. 워커가 읽는 trade_buy_target_stock 에 저장한다."""
         self.tradeBuyTargetStockDaoImpl.upsert_composite_top10(session, data)
+
+    # ── 눌림목 구간종목(2파 신호 전체 + 게이트 결과) — 화면 표시용, 워커는 읽지 않는다(2026-12-14) ──
+    def replace_wave2_signals(self, session, ymd: str, rows: list) -> None:
+        """그날(ymd) 행을 지우고 rows 로 다시 쓴다(장중 매시 갱신과 20:30 최종이 같은 날을 덮어쓴다)."""
+        self.tradeBuyTargetWave2DaoImpl.delete_by_ymd(session, ymd)
+        self.tradeBuyTargetWave2DaoImpl.upsert_bulk(session, rows)
 
     # ── 기본 단계(BASIC, 옛 기계식 알고리즘) — 워커가 읽는 테이블과 분리된 trade_buy_target_basic ──
     def clean_buy_target_basic_by_ymd(self, session, ymd: str) -> int:
