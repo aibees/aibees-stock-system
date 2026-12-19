@@ -22,12 +22,14 @@
 
             <!-- ── 베이직 · 프리미엄: 각각 자기 테이블에서 조회(2026-11-25, 정렬 조건 칩은 없앰) ──
                  베이직 = trade_buy_target_basic(기본 알고리즘) / 프리미엄 = trade_buy_target_stock(2파 종합순위, 워커가 사는 목록) -->
-            <div class="src-tabs" role="tablist" aria-label="추천 종류">
-                <button v-for="t in TABS" :key="t.key" type="button" role="tab" class="src-tab"
+            <div ref="tabsEl" class="src-tabs" role="tablist" aria-label="추천 종류">
+                <button v-for="t in TABS" :key="t.key" type="button" role="tab" class="src-tab" :data-tab="t.key"
                     :class="{ on: source === t.key }" :aria-selected="source === t.key ? 'true' : 'false'"
                     @click="selectSource(t.key)">
-                    {{ t.label }}<span v-if="tabCount(t.key) !== null" class="count">{{ tabCount(t.key) }}</span>
+                    {{ t.label }}<CountUp v-if="tabCount(t.key) !== null" class="count" :value="tabCount(t.key)" />
                 </button>
+                <!-- 선택 밑줄: 새 탭으로 미끄러져 간다(useTabInk) -->
+                <span class="src-ink" :style="inkStyle" aria-hidden="true"></span>
             </div>
 
             <section class="buy-target reco">
@@ -42,7 +44,7 @@
                   <!-- 눌림목 구간종목은 게이트 통과 / 미통과 두 묶음, 그 밖의 탭은 묶음 하나(제목 없음) -->
                   <template v-for="g in groups" :key="g.key">
                     <div v-if="g.title" class="grp-head">
-                        <span class="grp-title">{{ g.title }}</span><span class="count">{{ g.rows.length }}</span>
+                        <span class="grp-title">{{ g.title }}</span><CountUp class="count" :value="g.rows.length" />
                         <span class="grp-desc">{{ g.desc }}</span>
                     </div>
                     <p v-if="g.title && !g.rows.length" class="grp-empty">{{ g.empty }}</p>
@@ -190,6 +192,8 @@ const CandlestickChart = defineAsyncComponent(() => import('../common/comp/Candl
 import { buyTargetCandleData, miniCandleOptions } from '@scripts/miniCandle.js';
 import aibeesApi from '@scripts/aibeesApi.js';
 import { recoLevel } from '@scripts/useAccess.js';
+import { useTabInk } from '@scripts/useTabInk.js';
+import CountUp from '../common/comp/CountUp.vue';
 import {
     numOrNull, formatNumber, hasValue, changeInfo, conditionSummary,
     kstNowParts, isMarketOpenNow, weekdayKo, toYmdString, getLatestBatchDate,
@@ -301,6 +305,9 @@ const TABS = computed(() => [
     ...(userLevel.value >= 2 ? [{ key: 'premium', label: '프리미엄' }, { key: 'wave2', label: '눌림목 구간종목' }] : []),
 ]);
 const source = ref('basic');
+const tabsEl = ref(null);
+const { inkStyle, refresh: refreshInk } = useTabInk(tabsEl, () => source.value);
+watch(TABS, refreshInk);   // 권한에 따라 탭이 늘면 밑줄 위치를 다시 잰다
 const selectSource = (key) => {
     if (source.value === key) return;
     source.value = key;
@@ -495,6 +502,7 @@ const toggleChart = (code) => {
 
 /* ── 베이직 · 프리미엄 탭(2026-11-25): 글자 탭 + 밑줄. 선택된 탭 옆에 종목 수 ── */
 .src-tabs {
+    position: relative;   // .src-ink(선택 밑줄)의 기준
     overflow-x: auto;
     white-space: nowrap;
     scrollbar-width: none;
@@ -516,11 +524,26 @@ const toggleChart = (code) => {
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
     .count { margin-left: 6px; color: var(--sc-point-ink); }
+    transition: color .2s ease;
     &.on {
         color: var(--sc-text);
         font-weight: 700;
-        &::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--sc-text); }
     }
+}
+/* 선택 밑줄(2026-12-20): 탭마다 따로 그리지 않고 하나를 두어 새 탭으로 미끄러지게 한다 */
+.src-ink {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--sc-text);
+    pointer-events: none;
+    transition: transform .28s cubic-bezier(.2, .8, .2, 1), width .28s cubic-bezier(.2, .8, .2, 1);
+    will-change: transform, width;
+}
+@media (prefers-reduced-motion: reduce) {
+    .src-tab, .src-ink { transition: none !important; }
 }
 
 /* ── 정렬 (홈과 동일) ── */
