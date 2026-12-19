@@ -26,7 +26,7 @@
                 <button v-for="t in TABS" :key="t.key" type="button" role="tab" class="src-tab"
                     :class="{ on: source === t.key }" :aria-selected="source === t.key ? 'true' : 'false'"
                     @click="selectSource(t.key)">
-                    {{ t.label }}<span v-if="!isLoading && source === t.key" class="count">{{ sortedData.length }}</span>
+                    {{ t.label }}<span v-if="tabCount(t.key) !== null" class="count">{{ tabCount(t.key) }}</span>
                 </button>
             </div>
 
@@ -228,6 +228,7 @@ const dateLabel = computed(() => {
 
 onMounted(async () => {
     clock = setInterval(() => { nowKst.value = kstNowParts(); }, 30 * 1000);
+    loadTabCounts();
     await getStockMainData();
 });
 onBeforeUnmount(() => clearInterval(clock));
@@ -239,6 +240,7 @@ const getStockMainData = async () => {
         const searchParam = { ymd: selectedDate.value.replaceAll('-', ''), source: source.value };
         const { data } = await aibeesApi.get('/api/v1/stocks/buy-target/table', { params: searchParam });
         resultData.value = Array.isArray(data?.data) ? data.data : [];
+        tabCounts.value = { ...tabCounts.value, [searchParam.source]: resultData.value.length };
     } catch (e) {
         console.error(e);
         resultData.value = [];
@@ -248,7 +250,33 @@ const getStockMainData = async () => {
     }
 };
 
-const handleDateChange = () => getStockMainData();
+/* ── 탭 옆 종목 수(2026-12-20): 선택 안 된 탭도 그 날짜 종목 수를 보여준다 ──
+ * 다른 탭은 가벼운 목록(lite=1)으로 한 번씩 읽어 개수만 쓴다. 날짜가 바뀔 때 다시 센다.
+ * 지금 탭은 화면에 그린 목록 길이를 그대로 쓴다(같은 응답이라 어긋나지 않는다). 못 읽은 탭은 숫자를 빼 둔다. */
+const tabCounts = ref({});
+let countSeq = 0;
+const loadTabCounts = async () => {
+    const seq = ++countSeq;
+    const ymd = selectedDate.value.replaceAll('-', '');
+    const counts = {};
+    await Promise.all(TABS.value.filter(t => t.key !== source.value).map(async (t) => {
+        try {
+            const { data } = await aibeesApi.get('/api/v1/stocks/buy-target/table', { params: { ymd, source: t.key, lite: 1 } });
+            counts[t.key] = Array.isArray(data?.data) ? data.data.length : null;
+        } catch (e) {
+            counts[t.key] = null;
+        }
+    }));
+    // 날짜를 빨리 넘기면 늦게 온 이전 날짜 응답은 버린다. 지금 탭 값(getStockMainData 가 적음)은 지우지 않는다.
+    if (seq === countSeq) tabCounts.value = { ...tabCounts.value, ...counts };
+};
+const tabCount = (key) => {
+    if (key === source.value && !isLoading.value) return sortedData.value.length;
+    const n = tabCounts.value[key];
+    return n === undefined ? null : n;
+};
+
+const handleDateChange = () => { tabCounts.value = {}; getStockMainData(); loadTabCounts(); };
 const openDatePicker = () => dateInput.value?.showPicker();
 
 /* ══════════════ 베이직 · 프리미엄 탭(2026-11-25) ══════════════

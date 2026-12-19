@@ -208,7 +208,8 @@
                 <div v-if="HOME_TABS.length > 1" class="src-tabs" role="tablist" aria-label="추천 종류">
                     <button v-for="t in HOME_TABS" :key="t.key" type="button" role="tab" class="src-tab"
                         :class="{ on: homeSource === t.key }" :aria-selected="homeSource === t.key ? 'true' : 'false'"
-                        @click="selectHomeSource(t.key)">{{ t.label }}</button>
+                        @click="selectHomeSource(t.key)">{{ t.label }}<span v-if="homeTabCount(t.key) !== null"
+                            class="count">{{ homeTabCount(t.key) }}</span></button>
                 </div>
                 <SortChips v-if="homeSource !== 'wave2'" v-model="sortKey" :options="SORT_OPTIONS" @change="onSortKeyChange" />
 
@@ -623,9 +624,44 @@ const getStockMainData = async () => {
     if (isWorker.value && recoLv >= 2) {
         const [p, w, b] = await Promise.all(['premium', 'wave2', 'basic'].map(pickTable));
         premiumData.value = p; wave2PickData.value = w; basicPickData.value = b;
+        // 탭 종목 수 — 이미 세 목록을 다 읽었으니 그 길이를 쓴다
+        if (ymd === selectedDate.value.replaceAll('-', '')) {
+            homeTabCounts.value = { premium: p.length, wave2: w.length, basic: b.length };
+            homeCountsYmd = ymd;
+        }
     } else {
         premiumData.value = []; wave2PickData.value = []; basicPickData.value = [];
+        await loadHomeTabCounts(ymd);
     }
+};
+
+/* ── 탭 옆 종목 수(2026-12-20, 매수추천 화면과 같은 규칙): 선택 안 된 탭도 그 날짜 종목 수를 보여준다 ──
+ * 매매 사용자는 최우선타겟 시트용으로 세 목록을 이미 읽으므로 그 길이를 쓰고(위),
+ * 그 밖의 로그인 사용자는 다른 탭을 가벼운 목록(lite=1)으로 날짜당 한 번만 읽어 센다. */
+const homeTabCounts = ref({});
+let homeCountsYmd = null;
+const loadHomeTabCounts = async (ymd) => {
+    if (!isLoggedIn.value || HOME_TABS.value.length < 2) return;
+    const cur = homeSource.value;
+    const base = homeCountsYmd === ymd ? { ...homeTabCounts.value } : {};
+    base[cur] = resultData.value.length;
+    const todo = HOME_TABS.value.map(t => t.key).filter(k => k !== cur && base[k] === undefined);
+    await Promise.all(todo.map(async (k) => {
+        try {
+            const { data } = await aibeesApi.get('/api/v1/stocks/buy-target/table', { params: { ymd, source: k, lite: 1 } });
+            base[k] = Array.isArray(data?.data) ? data.data.length : null;
+        } catch (e) {
+            base[k] = null;
+        }
+    }));
+    if (ymd !== selectedDate.value.replaceAll('-', '')) return;   // 그사이 날짜가 바뀌었으면 버린다
+    homeTabCounts.value = base;
+    homeCountsYmd = ymd;
+};
+const homeTabCount = (key) => {
+    if (key === homeSource.value && !isLoading.value) return resultData.value.length;
+    const n = homeTabCounts.value[key];
+    return n === undefined || homeCountsYmd !== selectedDate.value.replaceAll('-', '') ? null : n;
 };
 
 const handleDateChange = () => getStockMainData();
@@ -1172,6 +1208,7 @@ const toggleChart = (code) => {
     font-weight: 600;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
+    .count { margin-left: 5px; color: var(--sc-point-ink); }   // 탭 옆 종목 수(매수추천 화면과 같은 색)
     &.on {
         color: var(--sc-text);
         font-weight: 700;
