@@ -7,6 +7,10 @@
                 <h1>트레이드</h1>
                 <div class="dh-right">
                     <span v-if="updatedAt" class="dh-time">{{ updatedAt }} 갱신</span>
+                    <button type="button" class="guide-btn" aria-label="자동매매 안내 보기" @click="guideOpen = true">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"></circle><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.6"></path><path d="M12 17.2h.01"></path></svg>
+                        안내
+                    </button>
                     <button type="button" class="icon-btn" aria-label="새로고침" @click="reloadAll">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"></path><path d="M4 4v4h4"></path><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"></path><path d="M20 20v-4h-4"></path></svg>
                     </button>
@@ -113,10 +117,20 @@
                         <div class="d-row"><dt>RSI 신뢰구간</dt><dd>{{ options.rsi_ideal_low ?? 40 }} ~ {{ options.rsi_ideal_high ?? 65 }}</dd></div>
                         <div class="d-row"><dt>진입 필터</dt><dd>{{ enabledFilterCount }} / {{ FILTER_KEYS.length }} 사용</dd></div>
                     </dl>
+                    <button type="button" class="guide-banner" @click="guideOpen = true">
+                        <span class="gb-text">
+                            <b>언제, 어떤 조건으로 사고 파나요?</b>
+                            <span>하루 흐름 · 매수 · 매도 조건 한눈에 보기</span>
+                        </span>
+                        <span class="gb-arrow" aria-hidden="true">›</span>
+                    </button>
                 </article>
 
             </div>
         </main>
+
+        <TradeGuideModal :visible="guideOpen" :options="options" :setting-link="buyLink"
+            @close="guideOpen = false" @go="goFromGuide" />
     </div>
 </template>
 
@@ -124,6 +138,7 @@
 import aibeesApi from '@scripts/aibeesApi.js';
 import { assUserSession } from '@scripts/stores/user-stores';
 import { fetchModes, fetchState, RUN_STATE_LABEL } from '@scripts/useAutoTrade.js';
+import TradeGuideModal from './TradeGuideModal.vue';
 
 const router = useRouter();
 const userSession = assUserSession();
@@ -131,6 +146,13 @@ const userSession = assUserSession();
 const userId = computed(() => userSession.user?.loginInfo?.user_id);
 
 const goPath = (path) => router.push({ path });
+
+/* ── 자동매매 안내 팝업 (매수·매도 조건 문의 대응, 2026-12-20) ── */
+const guideOpen = ref(false);
+const goFromGuide = (path) => {
+    guideOpen.value = false;
+    if (path) goPath(path);
+};
 
 /* ── 하위 메뉴(=/trade 의 자식 메뉴) 링크 ── */
 const allMenu = ref([]);
@@ -328,7 +350,22 @@ onMounted(() => {
     .dh-row { display: flex; align-items: center; justify-content: space-between; min-height: 52px; }
     h1 { margin: 0; font-size: 20px; font-weight: 700; color: var(--sc-text); }
     .dh-right { display: flex; align-items: center; gap: 2px; }
-    .dh-time { font-size: 12px; color: var(--sc-text-sub); }
+    .dh-time { font-size: 12px; color: var(--sc-text-sub); margin-right: 4px; }
+    .guide-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        min-height: 32px;
+        padding: 0 10px;
+        border: 1px solid var(--sc-border);
+        border-radius: 999px;
+        background: var(--sc-surface);
+        color: var(--sc-text);
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        svg { color: var(--sc-point-ink); }
+    }
     .icon-btn {
         width: 44px; height: 44px; border: 0; background: transparent; color: var(--sc-point-ink);
         display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
@@ -451,6 +488,27 @@ onMounted(() => {
     padding: 0 2px;
     cursor: pointer;
     font-family: inherit;
+}
+
+.guide-banner {
+    width: 100%;
+    margin-top: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--sc-border);
+    border-radius: 12px;
+    background: var(--sc-surface-2);
+    color: var(--sc-text);
+    text-align: left;
+    cursor: pointer;
+
+    .gb-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    b { font-size: 14px; font-weight: 700; }
+    .gb-text span { font-size: 12px; color: var(--sc-text-sub); }
+    .gb-arrow { flex: none; font-size: 18px; color: var(--sc-point-ink); }
 }
 
 .d-skel { height: 90px; border-radius: 12px; background: var(--sc-surface-2); animation: pulse 1.6s infinite ease-in-out; }
