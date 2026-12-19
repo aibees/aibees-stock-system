@@ -1,6 +1,10 @@
 # 배치 BE(py-stock-batch, 이미지 py-stock-batch) 배포 — 홈 서버
-#   수동 실행만 한다. 배치 서버 안의 스케줄러(APScheduler)가 돌던 작업은 재시작하면 끊기므로
-#   push 마다 자동으로 내리지 않는다. 배치가 돌지 않는 시간에 Actions 탭에서 실행한다.
+#   main 에 배치 코드(py-stock-batch/ 중 워커·테스트 제외)나 shared/stock_shared/ 가 바뀌어 push 되면 자동 배포(2026-12-20),
+#   수동 실행도 가능.
+#   배치 서버 안의 스케줄러(APScheduler)가 돌던 작업은 재시작하면 끊기므로, 새 이미지를 먼저 빌드한 뒤
+#   **돌고 있는 배치가 없을 때까지 기다렸다가**(stock_batch_log 의 최근 RUNNING) 컨테이너를 바꾼다.
+#   최대 WAIT_MIN 분 기다려도 안 끝나면 바꾸지 않고 실패로 끝난다(기존 서버 그대로) — Actions 에서 다시 실행하면 된다.
+#   급하면 수동 실행에서 force 를 켜서 기다리지 않고 바꾼다.
 #
 #   옛 deploy_docker.sh 와 달리 컨테이너를 먼저 내리지 않는다.
 #   새 이미지 빌드가 성공한 뒤에만 교체하므로 빌드가 깨지면 기존 서버가 그대로 남는다.
@@ -9,10 +13,25 @@
 name: 배포 · 배치 BE
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "py-project/py-stock-batch/**"
+      - "py-project/shared/stock_shared/**"
+      - "py-project/shared/pyproject.toml"
+      - "py-project/.dockerignore"
+      # 워커 전용·연구 파일은 배치 이미지에 들어가도 배치 동작과 무관하다
+      - "!py-project/py-stock-batch/app/trade_worker/**"
+      - "!py-project/py-stock-batch/app/test/**"
+      - "!py-project/py-stock-batch/Dockerfile.worker"
+      - "!py-project/py-stock-batch/docker-compose.pykis.yml"
+      - "!py-project/py-stock-batch/deploy_worker.sh"
+      - "!py-project/**/bt_*"
+      - "!py-project/**/*.md"
   workflow_dispatch:
     inputs:
-      confirm:
-        description: "지금 돌고 있는 배치 작업이 없는 것을 확인했나요?"
+      force:
+        description: "돌고 있는 배치를 기다리지 않고 바로 교체(돌던 배치는 끊긴다)"
         type: boolean
         required: true
         default: false
@@ -24,17 +43,12 @@ concurrency:
 jobs:
   deploy:
     runs-on: [self-hosted, home]
-    timeout-minutes: 30
+    timeout-minutes: 75
     env:
       ROOT: ${{ vars.HOME_DEPLOY_ROOT }}
       CONTAINER: stock-batch-flask-app
+      WAIT_MIN: "50"          # 돌고 있는 배치를 기다리는 최대 시간(분)
     steps:
-      - name: 확인 체크
-        if: ${{ !inputs.confirm }}
-        run: |
-          echo "::error::'돌고 있는 배치 작업이 없음' 체크 후 다시 실행하세요"
-          exit 1
-
       - name: 배포 경로 확인
         run: |
           if [ -z "$ROOT" ] || [ ! -d "$ROOT/py-project/py-stock-batch" ]; then
@@ -52,6 +66,48 @@ jobs:
         run: |
           cd "$ROOT/py-project"
           docker build -f py-stock-batch/Dockerfile -t py-stock-batch .
+
+      - name: 돌고 있는 배치 기다리기
+        if: ${{ !inputs.force }}
+        run: |
+          # stock_batch_log 에서 최근 90분 안에 시작해 아직 RUNNING 인 작업이 있으면 기다린다.
+          #   (재시작으로 끊긴 옛 작업은 RUNNING 으로 남아 있어 90분 창으로 거른다. start_time 은 KST)
+          #   지금 떠 있는 배치 컨테이너 안에서 앱의 DB 설정 그대로 조회한다. 컨테이너가 없으면 기다릴 것도 없다.
+          running() {
+            docker exec -i "$CONTAINER" poetry run python - <<'PY' 2>/dev/null
+          from datetime import datetime, timedelta
+          import pytz
+          from sqlalchemy import text
+          from stock_shared.db.database import dbConn
+          since = (datetime.now(pytz.timezone("Asia/Seoul")) - timedelta(minutes=90)).strftime("%Y-%m-%d %H:%M:%S")
+          s = dbConn.get_session()
+          rows = s.execute(text("SELECT batch_code, start_time FROM stock_batch_log "
+                                "WHERE status = 'RUNNING' AND start_time >= :s"), {"s": since}).all()
+          print(" ".join(f"{r[0]}({r[1]:%H:%M})" for r in rows))
+          PY
+          }
+          if [ -z "$(docker ps -q --filter "name=^/${CONTAINER}$")" ]; then
+            echo "배치 컨테이너가 떠 있지 않음 → 바로 교체"
+            exit 0
+          fi
+          deadline=$(( $(date +%s) + WAIT_MIN * 60 ))
+          while :; do
+            if ! busy="$(running)"; then
+              echo "::warning::돌고 있는 배치 조회 실패 → 기다리지 않고 교체합니다"
+              exit 0
+            fi
+            busy="$(echo "$busy" | tail -n 1)"
+            if [ -z "$busy" ]; then
+              echo "돌고 있는 배치 없음 → 교체"
+              exit 0
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::${WAIT_MIN}분 기다려도 배치가 끝나지 않았습니다: $busy — 교체하지 않음(기존 서버 유지). 나중에 다시 실행하세요"
+              exit 1
+            fi
+            echo "$(TZ=Asia/Seoul date +%H:%M) 배치 실행 중: $busy → 1분 뒤 다시 확인"
+            sleep 60
+          done
 
       - name: 컨테이너 교체
         run: |

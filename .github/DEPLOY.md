@@ -8,8 +8,8 @@
 | `deploy-secret-fe.yml` | 비밀상회 웹 `secret-vue-app` | 클라우드 (`cloud`) | `secret-store-vue/` push 시 자동 + 수동 |
 | `deploy-web-be.yml` | 비밀상회 API `stock-web-flask-app` (이미지 `py-stock-web`) | 홈 (`home`) | `py-secret-api/`·`shared/` push 시 자동 + 수동 |
 | `deploy-yangbong-be.yml` | 양봉상회 API `yangbong-web-flask-app` + AI 워커 `yangbong-ai-worker` (이미지 `py-yangbong-web`) — **떠 있을 때만 교체**, 처음 기동은 손으로 | 홈 (`home`) | `py-yangbong-api/`·`shared/` push 시 자동 + 수동 |
-| `deploy-batch-be.yml` | 배치 `stock-batch-flask-app` | 홈 (`home`) | **수동만** (돌던 배치가 끊기므로) |
-| `deploy-kis-workers.yml` | 워커 `kis-user1~4` | 워커 서버 (`worker`) | **수동만**, 평일 07:30~20:10 KST 차단(force 로 우회) |
+| `deploy-batch-be.yml` | 배치 `stock-batch-flask-app` | 홈 (`home`) | 배치 코드·`shared/stock_shared/` push 시 자동 + 수동 — 새 이미지 빌드 뒤 **돌고 있는 배치(stock_batch_log RUNNING, 최근 90분)가 끝날 때까지 최대 50분 기다렸다가** 교체(수동 force 로 바로 교체) |
+| `deploy-kis-workers.yml` | 워커 `kis-user1~4` | 워커 서버 (`worker`) | 워커 코드·`shared/stock_shared/` push 시 자동 + 평일 20:20 KST 예약 + 수동. 평일 07:30~20:10 KST 에는 재시작 안 함 — push 는 건너뛰고 20:20 예약 실행이 배포(마지막 배포 커밋: 러너 `~/.deploy-state/kis-workers.sha`), 수동은 force 로 우회 |
 
 ## 동작 방식
 
