@@ -18,7 +18,9 @@ from stock_shared.chart_analysis.indicators import atr as atr_fn
 MULT, MIN_PCT = 4.0, 3.0
 VOL_MIN = 2.0
 # 후보 필터(백테스트와 동일)
-MIN_BARS, MIN_PRICE, MIN_AMOUNT, MIN_CAP = 250, 1000, 5e8, 1000e8
+#   MIN_CAP: 2026-12-19 사용자(대표) 승인으로 1000억 → 100억. 실전 게이트 모집단(universe_stats)도 같은 값을 쓴다.
+#     근거(2023~2026, 게이트·현행 매도): 늘어나는 신호는 연 17건 안팎(대부분 300~1000억). 갭 차단 1%와 함께 쓰는 조건.
+MIN_BARS, MIN_PRICE, MIN_AMOUNT, MIN_CAP = 250, 1000, 5e8, 100e8
 
 
 def scan(df: pd.DataFrame, a: np.ndarray) -> list:
@@ -168,3 +170,47 @@ def today_signal(df: pd.DataFrame, listed_shares, bad: bool, code: str) -> dict 
             return {'vol_ratio': float(vr), 'retr': float(retr), 'since_h1': int(since_h1),
                     'h1': float(h1), 'to_h1': float(h1 / c[-1] - 1), 'cap': cap, 'amt20': amt20}
     return None
+
+
+def breakout_miss(df: pd.DataFrame, listed_shares, bad: bool, code: str, vol_limit: float | None = None) -> dict | None:
+    """화면 표시 전용(눌림목 구간종목 '아깝게 빠진 종목') — 매매 경로(today_signal·게이트)에는 쓰지 않는다.
+
+    마지막 봉이 2파 하락 추세선 돌파('tl')인데 사전 필터·거래량 배수 중 하나라도 못 넘은 종목의 정보와 빠진 이유.
+    우선주·ETF 등(코드 끝이 0 아님)과 관리·거래정지 종목은 애초에 사지 않으므로 None.
+    모든 조건을 넘었으면 today_signal 이 잡으므로 None(중복 방지).
+    vol_limit: 배치 사전 필터의 당일 거래량 하한(StockBuyCheckJob 이 이 기준 미달 종목을 2파 판정 전에 건너뛴다).
+    """
+    n = len(df)
+    if bad or not str(code).endswith('0') or not listed_shares or n < 60:
+        return None
+    c = df['close'].to_numpy(float)
+    v = df['volume'].to_numpy(float)
+    a = atr_fn(df['high'].astype(float), df['low'].astype(float), df['close'].astype(float)).bfill().fillna(0).to_numpy()
+    hit = None
+    for kind, i, vr, retr, since_h1, h1 in scan(df.reset_index(drop=True), a):
+        if kind == 'tl' and i == n - 1:
+            hit = (vr, retr, since_h1, h1)
+    if hit is None:
+        return None
+    vr, retr, since_h1, h1 = hit
+    amt20 = float(np.mean(c[-20:] * v[-20:]))
+    cap = c[-1] * float(listed_shares)
+    reasons = []
+    if not (vr == vr and vr >= VOL_MIN):
+        reasons.append(f'거래량 {vr:.1f}배' if vr == vr else '거래량 배수 없음')
+    if cap < MIN_CAP:
+        reasons.append(f'시총 {cap / 1e8:.0f}억')
+    if amt20 < MIN_AMOUNT:
+        reasons.append(f'거래대금 {amt20 / 1e8:.1f}억')
+    if vol_limit and v[-1] < vol_limit:
+        reasons.append(f'당일 {v[-1] / 1e4:.0f}만주' if v[-1] >= 1e4 else f'당일 {int(v[-1]):,}주')
+    if c[-1] < MIN_PRICE:
+        reasons.append('1000원 미만')
+    if n < MIN_BARS:
+        reasons.append('상장 1년 미만')
+    if not reasons:
+        return None
+    lr = np.diff(np.log(np.where(c[-21:] > 0, c[-21:], np.nan)))
+    vol20 = float(np.nanstd(lr, ddof=1)) if np.isfinite(lr).sum() >= 20 else None
+    return {'vol_ratio': float(vr) if vr == vr else None, 'retr': float(retr), 'since_h1': int(since_h1),
+            'to_h1': float(h1 / c[-1] - 1), 'cap': cap, 'amt20': amt20, 'vol20': vol20, 'reasons': reasons}

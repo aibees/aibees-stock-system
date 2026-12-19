@@ -44,7 +44,9 @@ class RecoBuyExecutor(BaseBuyExecutor):
     # 2026-10-15: 사용자별 설정(user_option_reco.gap_block_pct)으로 분리, 기본값 1% → 2%.
     #   값이 없거나(NULL) 이상하면 DEFAULT_GAP_BLOCK_PCT. 설정 폴링으로 재시작 없이 반영된다.
     #   ※ 최우선타겟은 이 게이트를 타지 않는다(_resolve_price 참고).
-    DEFAULT_GAP_BLOCK_PCT = Decimal("0.02")   # 2%
+    # 2026-12-19: 기본값 2% → 1% (사용자(대표) 승인). 2023~2026 2파 신호(시총 100억↑·게이트) 기준
+    #   |갭|≤2% 승률 38.8%·건당 +3.1% → |갭|≤1% 42.9%·+4.1%(현행 매도). 유저별 값(gap_block_pct)이 있으면 그 값이 우선.
+    DEFAULT_GAP_BLOCK_PCT = Decimal("0.01")   # 1%
 
     def _gap_block_pct(self) -> Decimal:
         """유저 시가갭 차단 기준(user_option_reco.gap_block_pct). 없거나 0 이하면 기본값."""

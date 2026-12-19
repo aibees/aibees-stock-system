@@ -238,8 +238,8 @@
                                 <ul v-if="homeSource === 'wave2'" class="cs-list">
                                     <li class="cs-row" :class="{ off: r.item.gate_pass !== 'Y' }">
                                         <span class="cs-mark" aria-hidden="true">{{ r.item.gate_pass === 'Y' ? '✓' : '–' }}</span>
-                                        <span class="cs-label">게이트</span>
-                                        <span class="cs-value">{{ r.item.gate_note || '–' }}<template v-if="r.item.composite_rank_no"> · 프리미엄 {{ r.item.composite_rank_no }}위</template></span>
+                                        <span class="cs-label">{{ String(r.item.gate_note || '').startsWith('빠짐') ? '빠진 이유' : '게이트' }}</span>
+                                        <span class="cs-value">{{ String(r.item.gate_note || '–').replace(/^빠짐\s*·\s*/, '') }}<template v-if="r.item.composite_rank_no"> · 프리미엄 {{ r.item.composite_rank_no }}위</template></span>
                                     </li>
                                     <li v-for="f in w2Facts(r.item)" :key="f.name" class="cs-row">
                                         <span class="cs-mark" aria-hidden="true">·</span>

@@ -79,7 +79,9 @@
                                 </span>
                             </span>
                             <span v-if="source === 'wave2'" class="gate-line" :class="{ pass: r.item.gate_pass === 'Y' }">
-                                게이트 {{ r.item.gate_note || (r.item.gate_pass === 'Y' ? '통과' : '미통과') }}<template
+                                <template v-if="String(r.item.gate_note || '').startsWith('빠짐')">빠진 이유 {{
+                                    r.item.gate_note.replace(/^빠짐\s*·\s*/, '') }}</template><template
+                                    v-else>게이트 {{ r.item.gate_note || (r.item.gate_pass === 'Y' ? '통과' : '미통과') }}</template><template
                                     v-if="r.item.composite_rank_no"> · 프리미엄 {{ r.item.composite_rank_no }}위</template>
                             </span>
                             <span v-else class="conds" :aria-label="`조건 ${r.summary.pass}/${r.summary.total} 충족`">
@@ -370,13 +372,18 @@ const gateRows = (it) => [
 
 const groups = computed(() => {
     if (source.value !== 'wave2') return [{ key: 'all', title: null, rows: rows.value }];
+    // 2026-12-19: '빠짐 · …' = 2파 추세선은 돌파했지만 시총·거래량 배수 등 사전 조건에서 빠진 종목(배치가 이유를 적는다)
+    const isMiss = (r) => String(r.item.gate_note || '').startsWith('빠짐');
     const pass = rows.value.filter(r => r.item.gate_pass === 'Y');
-    const fail = rows.value.filter(r => r.item.gate_pass !== 'Y');
+    const fail = rows.value.filter(r => r.item.gate_pass !== 'Y' && !isMiss(r));
+    const miss = rows.value.filter(isMiss);
     return [
         { key: 'pass', title: '게이트 통과', rows: pass, desc: '프리미엄 후보',
           empty: '게이트를 통과한 종목이 없어요. 오늘은 매수를 쉬는 날이에요.' },
         { key: 'fail', title: '2파 신호', rows: fail, desc: '게이트 미통과',
           empty: '게이트에서 걸러진 종목이 없어요.' },
+        { key: 'miss', title: '아깝게 빠진 종목', rows: miss, desc: '2파 돌파 · 조건 미달(이유 표시)',
+          empty: '조건에서 빠진 2파 돌파 종목이 없어요.' },
     ];
 });
 

@@ -59,6 +59,9 @@ COMPOSITE_MOMENTUM_COLS = ['obv_gap_norm', 'obv_slope3', 'ind_vol_ratio_today', 
 #   신호 판정이 실패하면 그날은 MOMENTUM 으로 자동 폴백한다.
 BUY_RANK_MODE_DEFAULT = 'WAVE2'
 WAVE2_TOP_N = 10
+# 눌림목 구간종목 '아깝게 빠진 종목'(화면용, 2026-12-19) — 2파 돌파인데 못 넘은 사전 조건이 이 개수 이하인 것만, 하루 최대 N개
+WAVE2_MISS_MAX_REASONS = 3
+WAVE2_MISS_TOP_N = 10
 # ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 # ┃ ⚠ 비밀상회(private 고객) 실전 자동매매 로직 — 수정·삭제 금지                                               ┃
 # ┃   이 블록과 아래 '실전 게이트' 표시가 붙은 코드(run_batch 의 wave2_universe, _process_chunk 의 univ_rows·vol20, ┃
@@ -191,6 +194,7 @@ class StockBuyCheckJob(Job):
         wave2_pool = []
         wave2_universe = []      # 실전 게이트 모집단(vol20·above20) — ⚠ 비밀상회 실전 매매, 승인 없이 수정·삭제 금지(파일 상단 참고)
         train_rows = []
+        miss_pool = []           # 눌림목 구간종목 화면용 — 2파 돌파했지만 사전 필터·거래량 배수에서 빠진 종목(매매 경로 아님)
         with ThreadPoolExecutor(max_workers=n) as ex:
             futures = []
             for (uid, engine), chunk in zip(engines, chunks):
@@ -203,12 +207,13 @@ class StockBuyCheckJob(Job):
                 ))
             for f in futures:
                 try:
-                    chunk_results, chunk_composite, chunk_train, chunk_wave2, chunk_univ = f.result()
+                    chunk_results, chunk_composite, chunk_train, chunk_wave2, chunk_univ, chunk_miss = f.result()
                     result_list.extend(chunk_results)
                     composite_pool.extend(chunk_composite)
                     train_rows.extend(chunk_train)
                     wave2_pool.extend(chunk_wave2)
                     wave2_universe.extend(chunk_univ)
+                    miss_pool.extend(chunk_miss)
                 except Exception as e:
                     print(f"[run_batch] 워커 실패: {e}", flush=True)
 
@@ -290,7 +295,7 @@ class StockBuyCheckJob(Job):
 
         # ── 눌림목 구간종목: 2파 신호 전체 + 게이트 결과(화면 표시용 별도 테이블, 2026-12-14) ──
         #   실전 게이트·순위 산정(_select_top10)과 별개다. 실패해도 배치는 계속된다.
-        self._save_wave2_signals(wave2_pool, wave2_universe, composite_top10, ymd)
+        self._save_wave2_signals(wave2_pool, wave2_universe, composite_top10, ymd, miss_pool)
 
         # ── 메인 스레드: 후보 전체 모은 뒤 랭크 산정 → 한 번에 저장 ──
         #   기본 단계(옛 기계식 watch 게이트)는 항상 저장하되, 워커가 읽는 trade_buy_target_stock 이 아니라
@@ -386,12 +391,16 @@ class StockBuyCheckJob(Job):
         print(f"[종합순위] MOMENTUM — {len(top)}건", flush=True)
         return top
 
-    def _save_wave2_signals(self, wave2_pool: list, wave2_universe: list, composite_top10: list, ymd: str) -> None:
+    def _save_wave2_signals(self, wave2_pool: list, wave2_universe: list, composite_top10: list, ymd: str,
+                            miss_pool: list | None = None) -> None:
         """눌림목 구간종목(trade_buy_target_wave2) 저장 — 그날 2파 신호 전체에 실전 게이트 결과를 붙인다.
 
         게이트를 다시 걸지 않는다. gate_pool 을 하한 0 으로 불러 **종목별 변동성 백분위·시장 폭 값만** 얻고,
         통과 여부는 실전과 같은 기준값(_setting_float)과 비교해 표시한다. 실제로 사는 목록(composite_rank_no)은
         _select_top10 결과를 그대로 옮겨 적는다. 이 함수는 실전 매매 경로에 아무것도 쓰지 않는다.
+
+        miss_pool(2026-12-19): 2파 추세선 돌파는 했지만 사전 필터·거래량 배수에서 빠진 종목(wave2_breakout.breakout_miss).
+          gate_pass='N', gate_note='빠짐 · 이유…' 로 같은 테이블에 함께 저장한다(아깝게 빠진 종목을 보기 위한 화면용).
         """
         try:
             min_vol = self._setting_float('WAVE2_MIN_VOL_PCT', WAVE2_MIN_VOL_PCT_DEFAULT)
@@ -432,14 +441,42 @@ class StockBuyCheckJob(Job):
                     'composite_rank_no': ranks.get(code),
                     'shape_proba': round(float(r['proba']), 4) if r.get('proba') is not None else None,
                 })
+            # ── 아깝게 빠진 종목(사전 필터·거래량 배수 미달) — 빠진 이유를 gate_note 에 ──
+            #   '아깝게' = 못 넘은 조건 WAVE2_MISS_MAX_REASONS 개 이하. 덜 빠진 순(조건 수 → 거래량 배수 큰 순)으로 WAVE2_MISS_TOP_N 개.
+            seen = {x['stock_code'] for x in rows}
+            miss_pool = sorted([m for m in (miss_pool or [])
+                                if m['stock_code'] not in seen and len(m['reasons']) <= WAVE2_MISS_MAX_REASONS],
+                               key=lambda m: (len(m['reasons']), -(m.get('vol_ratio') or 0), m['stock_code']))[:WAVE2_MISS_TOP_N]
+            miss_scored, _ = wave2_breakout.gate_pool(
+                [m for m in miss_pool if m.get('vol20') is not None], wave2_universe or [], 0.0, 0.0)
+            miss_pct = {r['stock_code']: r.get('vol_pct') for r in miss_scored}
+            for m in miss_pool:
+                pct = miss_pct.get(m['stock_code'])
+                why = list(m['reasons'])
+                if breadth is not None and breadth < min_br:
+                    why.append('시장 폭')
+                if pct is not None and pct < min_vol:
+                    why.append('변동성')
+                note = ('빠짐 · ' + ' · '.join(why))[:45]          # gate_note VARCHAR(45)
+                ts = m['today_stock']
+                rows.append({
+                    'ymd': ymd, 'stock_code': m['stock_code'], 'stock_name': m['stock_name'],
+                    'open': ts['open'], 'high': ts['high'], 'low': ts['low'], 'close': ts['close'],
+                    'volume': ts['volume'], 'rate': ts['rate'],
+                    'vol_ratio': round(float(m['vol_ratio']), 4) if m.get('vol_ratio') is not None else None,
+                    'retr': round(float(m['retr']), 4), 'since_h1': m['since_h1'], 'to_h1': round(float(m['to_h1']), 4),
+                    'vol_pct': round(float(pct), 4) if pct is not None else None,
+                    'breadth': round(float(breadth), 4) if breadth is not None else None,
+                    'gate_pass': 'N', 'gate_note': note, 'composite_rank_no': None, 'shape_proba': None,
+                })
             self.stockServiceImpl.replace_wave2_signals(self.session, ymd, rows)
             # 미니 차트 — 같은 날 차트 테이블에 없는 종목만 보태진다(upsert, 이미 있으면 같은 값)
             self.stockServiceImpl.save_buy_target_chart_bulk(
                 self.session, [{'ymd': ymd, 'stock_code': r['stock_code'], 'chart_data': r.get('chart_data')}
-                               for r in wave2_pool])
+                               for r in list(wave2_pool) + miss_pool])
             self.session.commit()
-            print(f"눌림목 구간종목 저장: 2파 신호 {len(rows)}건 · 게이트 통과 "
-                  f"{sum(1 for x in rows if x['gate_pass'] == 'Y')}건", flush=True)
+            print(f"눌림목 구간종목 저장: 2파 신호 {len(wave2_pool)}건(게이트 통과 "
+                  f"{sum(1 for x in rows if x['gate_pass'] == 'Y')}건) · 빠진 종목 {len(miss_pool)}건", flush=True)
         except Exception as e:
             self.session.rollback()
             print(f"[눌림목 구간종목 저장 실패 — 매수추천은 계속 진행] {e}", flush=True)
@@ -592,7 +629,41 @@ class StockBuyCheckJob(Job):
         wave2_pool = []          # 2파 하락 추세선 돌파 + 거래량 2배↑ 신호(종합순위 WAVE2 모드)
         univ_rows = []           # 실전 게이트 모집단(2파 사전 필터 통과 종목의 vol20·above20) — ⚠ 비밀상회 실전 매매, 승인 없이 수정·삭제 금지
         train_rows = []          # 재학습 학습셋(전종목, 게이트 통과 무관)
+        miss_rows = []           # 눌림목 구간종목 화면용 '빠진 종목'(매매 경로 아님)
         idx = 0
+
+        def _collect_miss(ohlcv, stock, code, name):
+            """2파 추세선 돌파인데 사전 필터·거래량 배수에서 빠졌으면 miss_rows 에 담는다. 실패해도 무시."""
+            try:
+                bad = (str(stock.get('admin_issue') or 'N').upper() == 'Y'
+                       or str(stock.get('trading_halt') or 'N').upper() == 'Y')
+                m = wave2_breakout.breakout_miss(ohlcv, stock.get('listed_shares'), bad, code,
+                                                 vol_limit=float(stock_option_meta.vol_limit or 0))
+                if m is None:
+                    return
+                last, prev = ohlcv.iloc[-1], ohlcv.iloc[-2]
+                rate = f"{round((float(last['close']) - float(prev['close'])) / float(prev['close']) * 100, 2)}%"
+                chart = ohlcv.tail(CHART_DAYS + 120).copy()
+                for p, col in ((20, 'ma20'), (60, 'ma60'), (120, 'ma120')):
+                    chart[col] = chart['close'].rolling(p).mean()
+                chart = chart.tail(CHART_DAYS)
+                m.update({
+                    'stock_code': code, 'stock_name': name,
+                    'today_stock': {'open': float(last['open']), 'high': float(last['high']),
+                                    'low': float(last['low']), 'close': float(last['close']),
+                                    'volume': int(last['volume']), 'rate': rate},
+                    'chart_data': [
+                        {'date': r['datetime'], 'open': float(r['open']), 'high': float(r['high']),
+                         'low': float(r['low']), 'close': float(r['close']), 'volume': int(r['volume']),
+                         'ma20': None if pd.isna(r['ma20']) else float(r['ma20']),
+                         'ma60': None if pd.isna(r['ma60']) else float(r['ma60']),
+                         'ma120': None if pd.isna(r['ma120']) else float(r['ma120'])}
+                        for r in chart.to_dict(orient='records')],
+                })
+                miss_rows.append(m)
+                print(f"[{tag}] 2파 돌파(빠짐) {name}({code}) — {' · '.join(m['reasons'])}", flush=True)
+            except Exception as e:
+                print(f"[{tag}] 빠진 종목 판정 실패 {code}: {e}", flush=True)
 
         while idx < len(chunk):
             stock = chunk[idx]
@@ -613,12 +684,14 @@ class StockBuyCheckJob(Job):
                 last_close = ohlcv.iloc[-1]['close']
                 if last_close < COMPOSITE_PENNY_PRICE_MIN:
                     print(f"[{tag}] skip ==> 1000원 이하 종목", flush=True)
+                    _collect_miss(ohlcv, stock, stock_code, stock_name)
                     idx += 1
                     continue
 
                 last_volume = ohlcv.iloc[-1]['volume']
                 if last_volume < stock_option_meta.vol_limit:
                     print(f"[{tag}] skip ==> 거래량 미달 / volume={last_volume}", flush=True)
+                    _collect_miss(ohlcv, stock, stock_code, stock_name)
                     idx += 1
                     continue
 
@@ -685,6 +758,8 @@ class StockBuyCheckJob(Job):
                     ustat = None
                 if ustat is not None:
                     univ_rows.append({'stock_code': stock_code, **ustat})
+                if w2 is None:
+                    _collect_miss(ohlcv, stock, stock_code, stock_name)   # 화면용, 게이트·순위와 무관
                 if w2 is not None:
                     wave2_pool.append({
                         'stock_code': stock_code,
@@ -741,8 +816,8 @@ class StockBuyCheckJob(Job):
                 continue
 
         print(f"[{tag}] 청크 완료: watch게이트 후보 {len(results)}건 / 2단계 pool {len(composite_pool)}건 "
-              f"/ 2파 돌파 {len(wave2_pool)}건 / 학습셋 {len(train_rows)}건", flush=True)
-        return results, composite_pool, train_rows, wave2_pool, univ_rows
+              f"/ 2파 돌파 {len(wave2_pool)}건(빠짐 {len(miss_rows)}건) / 학습셋 {len(train_rows)}건", flush=True)
+        return results, composite_pool, train_rows, wave2_pool, univ_rows, miss_rows
 
 
     # smtpUtils.py 파일에서 emailUtils 객체를 임포트한다고 가정합니다.
