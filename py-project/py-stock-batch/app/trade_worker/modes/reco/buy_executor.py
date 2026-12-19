@@ -140,11 +140,26 @@ class RecoBuyExecutor(BaseBuyExecutor):
         # 조회 실패(None)면 repo 가 요일 heuristic 으로 fallback.
         floor_ymd = self.broker.prev_trading_day()
         ymd = self.repo.get_latest_buy_target_ymd(min_ymd=floor_ymd)
-        if not ymd:
-            self._targets_cache = (None, [])
-        else:
-            self._targets_cache = (
-                ymd, self.repo.get_buy_targets(ymd, order_spec=self._buy_order_spec()))
+        targets = self.repo.get_buy_targets(ymd, order_spec=self._buy_order_spec()) if ymd else []
+
+        # 최우선타겟이 프리미엄 목록에 없으면 눌림목 구간종목 → 베이직 순으로 찾아 목록 끝에 붙인다(2026-12-20).
+        #   _promote_priority 가 1순위로 올리고, 신호 종목 필터(_signal_only)·1포지션 예외(allow_buy)는
+        #   최우선타겟을 이미 예외로 두므로 그대로 동작한다. 프리미엄 종목은 이 경로를 타지 않는다.
+        code = self.repo.get_priority_target(self.cfg.user_id)
+        if code and not any(t["stock_code"] == code for t in targets):
+            try:
+                extra = self.repo.get_priority_fallback(code, min_ymd=floor_ymd)
+            except Exception as e:  # noqa: BLE001
+                self.wlog.warn("[매수] 최우선타겟 %s 다른 목록 조회 실패 → 무시: %s", code, e)
+                extra = None
+            if extra:
+                label = {"wave2": "눌림목 구간종목", "basic": "베이직"}.get(extra.get("source"), extra.get("source"))
+                self.wlog.info("[매수] 최우선타겟 %s(%s) 은 프리미엄 밖 → %s 목록(ymd=%s)에서 가져옴",
+                               extra.get("stock_name"), code, label, extra.get("ymd"))
+                targets = targets + [extra]
+                ymd = ymd or extra.get("ymd")
+
+        self._targets_cache = (ymd, targets) if ymd else (None, [])
         return self._targets_cache
 
     def _resolve_price(self, cand: BuyCandidate, premarket: bool) -> Optional[Decimal]:

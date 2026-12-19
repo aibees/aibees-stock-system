@@ -160,7 +160,7 @@
                         </div>
                     </div>
                     <div class="ph-chips">
-                        <span class="ph-chip strong">조건 {{ heroChips(priorityItem).cond }}</span>
+                        <span class="ph-chip strong">{{ heroChips(priorityItem).cond }}</span>
                         <span v-for="c in heroChips(priorityItem).signals" :key="c" class="ph-chip">{{ c }}</span>
                     </div>
                 </template>
@@ -320,15 +320,20 @@
                                 <span v-if="priorityTarget" class="sn-sub">{{ priorityTargetName || priorityTarget }} 해제</span>
                             </button>
                         </div>
+                        <!-- 프리미엄 → 눌림목 구간종목 → 베이직 묶음(2026-12-20). 묶음 제목은 목록 안 머리글 -->
                         <ul class="sheet-list">
-                            <li v-for="(item, i) in pickData" :key="item.stock_code">
-                                <button type="button" class="sheet-item" :class="{ on: item.stock_code === priorityTarget }" @click="selectPriority(item.stock_code)">
-                                    <span class="si-rank">{{ String(i + 1).padStart(2, '0') }}</span>
-                                    <span class="si-name">{{ item.stock_name }} <em>{{ item.stock_code }}</em></span>
-                                    <span class="si-chg" :class="changeInfo(item).cls">{{ changeInfo(item).text }}</span>
-                                    <span v-if="item.stock_code === priorityTarget" class="si-check" aria-label="선택됨">✓</span>
-                                </button>
-                            </li>
+                            <template v-for="g in pickGroups" :key="g.key">
+                                <li class="sheet-grp">{{ g.title }} <span>{{ g.items.length }}</span></li>
+                                <li v-for="(item, i) in g.items" :key="g.key + item.stock_code">
+                                    <button type="button" class="sheet-item" :class="{ on: item.stock_code === priorityTarget }" @click="selectPriority(item.stock_code)">
+                                        <span class="si-rank">{{ String(i + 1).padStart(2, '0') }}</span>
+                                        <span class="si-name">{{ item.stock_name }} <em>{{ item.stock_code }}</em></span>
+                                        <span class="si-chg" :class="changeInfo(item).cls">{{ changeInfo(item).text }}</span>
+                                        <span v-if="item.stock_code === priorityTarget" class="si-check" aria-label="선택됨">✓</span>
+                                    </button>
+                                </li>
+                            </template>
+                            <li v-if="!pickGroups.length" class="sheet-grp empty">이 날짜에는 고를 수 있는 추천 종목이 없어요.</li>
                         </ul>
                     </div>
                 </div>
@@ -393,9 +398,14 @@ const onScroll = () => {
 
 // 히어로 칩: 조건 n/m + 충족한 신호 최대 2개 (기존 기술 플래그에서 뽑는다)
 const heroChips = (item) => {
+    // 눌림목 구간종목에서 고른 종목은 7개 조건 값이 없다 → 2파 신호 수치로 보여준다(2026-12-20)
+    if (item && 'gate_pass' in item) {
+        const vr = numOrNull(item.vol_ratio);
+        return { cond: '눌림목 구간종목', signals: vr === null ? [] : [`거래량 ${vr.toFixed(1)}배`] };
+    }
     const { pass, total } = conditionCount(item);
     return {
-        cond: `${pass}/${total}`,
+        cond: `조건 ${pass}/${total}`,
         signals: technicalRows(item).filter(r => r.pass).slice(0, 2).map(r => r.short),
     };
 };
@@ -561,13 +571,16 @@ const mdText = (ymd) => `${Number(String(ymd).slice(4, 6))}/${Number(String(ymd)
  * 예전엔 합친 목록(/buy-target)에서 고급 이상이면 reco_stages 2(프리미엄 + 모델 확률 + 외국인·기관 순매수)만 남겨
  * 프리미엄이 없는 날(대부분)은 목록이 비었고 베이직은 아예 안 보였다. 이제 로그인 사용자는 매수추천 화면처럼
  * 테이블별 API(/buy-target/table)로 탭마다 따로 읽는다. 비로그인은 그 API 를 못 쓰므로 예전 경로(서버가 베이직만 준다).
- * 최우선타겟 시트·히어로는 탭과 무관하게 프리미엄 목록(워커가 사는 목록)에서 고른다 — 다른 목록 종목은 워커가 사지 않는다. */
+ * 최우선타겟 시트·히어로는 탭과 무관하게 프리미엄 → 눌림목 구간종목 → 베이직 목록에서 고른다(2026-12-20).
+ * 워커는 프리미엄을 먼저 보고, 없으면 같은 순서로 다른 목록에서 그 종목을 찾아 산다. */
 const HOME_TABS = computed(() => (isLoggedIn.value ? [
     { key: 'basic', label: '베이직' },
     ...(recoLv >= 2 ? [{ key: 'premium', label: '프리미엄' }, { key: 'wave2', label: '눌림목 구간종목' }] : []),
 ] : []));
 const homeSource = ref('basic');
 const premiumData = ref([]);
+const wave2PickData = ref([]);    // 최우선타겟 시트용(눌림목 구간종목)
+const basicPickData = ref([]);    // 최우선타겟 시트용(베이직)
 const DEFAULT_SORT = { basic: 'rank_no', premium: 'composite_rank_no' };
 const selectHomeSource = (key) => {
     if (homeSource.value === key) return;
@@ -601,15 +614,17 @@ const getStockMainData = async () => {
     finally {
         isLoading.value = false;
     }
-    // 최우선타겟 후보 = 프리미엄(워커가 사는 목록). 매매 사용자만 읽는다.
+    // 최우선타겟 후보 = 프리미엄 → 눌림목 구간종목 → 베이직(2026-12-20). 매매 사용자만 읽는다.
+    //   워커는 프리미엄에 없으면 같은 순서로 다른 목록에서 찾아 산다(trade_worker repository.get_priority_fallback).
+    const pickTable = async (src) => {
+        if (homeSource.value === src && isLoggedIn.value) return resultData.value;
+        try { return await fetchTable(src, ymd); } catch (e) { return []; }
+    };
     if (isWorker.value && recoLv >= 2) {
-        try {
-            premiumData.value = homeSource.value === 'premium' ? resultData.value : await fetchTable('premium', ymd);
-        } catch (e) {
-            premiumData.value = [];
-        }
+        const [p, w, b] = await Promise.all(['premium', 'wave2', 'basic'].map(pickTable));
+        premiumData.value = p; wave2PickData.value = w; basicPickData.value = b;
     } else {
-        premiumData.value = [];
+        premiumData.value = []; wave2PickData.value = []; basicPickData.value = [];
     }
 };
 
@@ -707,9 +722,19 @@ const priorityTarget = ref(null);     // 현재 지정된 stock_code (없으면 
 const priorityTargetName = ref('');   // 위 종목명 — 다른 날짜에서 지정된 경우 표시용
 const sheetOpen = ref(false);
 
-// 최우선타겟 시트 목록 = 프리미엄(종합순위 순)
-const pickData = computed(() => [...premiumData.value].sort(
-    (a, b) => (sortNum(a.composite_rank_no) ?? 99) - (sortNum(b.composite_rank_no) ?? 99)));
+// 최우선타겟 시트 목록 = 프리미엄(종합순위 순) → 눌림목 구간종목(서버 순서) → 베이직(추천순위 순).
+//   같은 종목이 여러 목록에 있으면 앞 묶음에만 둔다(워커도 프리미엄 → 눌림목 → 베이직 순으로 찾는다).
+const pickGroups = computed(() => {
+    const seen = new Set();
+    const uniq = (list) => list.filter(i => !seen.has(i.stock_code) && seen.add(i.stock_code));
+    const byRank = (key) => (a, b) => (sortNum(a[key]) ?? 999) - (sortNum(b[key]) ?? 999);
+    return [
+        { key: 'premium', title: '프리미엄', items: uniq([...premiumData.value].sort(byRank('composite_rank_no'))) },
+        { key: 'wave2', title: '눌림목 구간종목', items: uniq([...wave2PickData.value]) },
+        { key: 'basic', title: '베이직', items: uniq([...basicPickData.value].sort(byRank('rank_no'))) },
+    ].filter(g => g.items.length);
+});
+const pickData = computed(() => pickGroups.value.flatMap(g => g.items));
 
 /* ── 눌림목 구간종목 상세 수치(매수추천 화면과 같은 표기) ── */
 const w2Num = (v, d) => (numOrNull(v) === null ? '–' : Number(v).toFixed(d));
@@ -1458,6 +1483,16 @@ const toggleChart = (code) => {
     .sn-sub { min-width: 0; font-size: 13px; color: var(--sc-text-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 .sheet-list { flex: 1; min-height: 0; margin: 0; padding: 4px 8px 12px; list-style: none; overflow-y: auto; }
+/* 최우선 타겟 시트 묶음 머리글(프리미엄 · 눌림목 구간종목 · 베이직) */
+.sheet-grp {
+    padding: 14px 10px 6px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--sc-text-sub);
+    span { color: var(--sc-point-ink); margin-left: 2px; }
+    &:first-child { padding-top: 6px; }
+    &.empty { font-weight: 400; padding: 16px 10px; }
+}
 .sheet-item {
     width: 100%;
     min-height: 48px;

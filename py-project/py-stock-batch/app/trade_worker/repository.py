@@ -135,6 +135,26 @@ class Repository:
             row = s.execute(sql, {"uid": user_id}).mappings().first()
         return row["stock_code"] if row else None
 
+    def get_priority_fallback(self, stock_code: str, min_ymd: str | None = None) -> dict | None:
+        """최우선타겟이 프리미엄 목록(trade_buy_target_stock)에 없을 때 — 눌림목 구간종목(trade_buy_target_wave2),
+        그다음 베이직(trade_buy_target_basic) 순으로 **조회 창 하한(min_ymd) 이후 가장 최근** 행을 찾는다(2026-12-20).
+        get_buy_targets 와 같은 키의 dict(composite_rank_no 는 None) + source('wave2'|'basic'). 없으면 None."""
+        if not min_ymd:
+            now = datetime.now(_KST)
+            min_ymd = (now - timedelta(days=4 if now.weekday() == 0 else 2)).strftime("%Y%m%d")
+        with get_session() as s:
+            for source, table in (("wave2", "trade_buy_target_wave2"), ("basic", "trade_buy_target_basic")):
+                row = s.execute(text(
+                    f"SELECT t.ymd, t.stock_code, t.stock_name, t.rate, t.close, t.volume, t.shape_proba, ms.nxt_flag "
+                    # trade_buy_target_wave2.stock_code 는 utf8mb4_0900_ai_ci(다른 표는 general_ci) → 맞춰 비교
+                    f"  FROM {table} t LEFT JOIN master_stock ms ON ms.stock_code = t.stock_code COLLATE utf8mb4_general_ci "
+                    f" WHERE t.stock_code = :code AND t.ymd >= :min_ymd ORDER BY t.ymd DESC LIMIT 1"
+                ), {"code": stock_code, "min_ymd": min_ymd}).mappings().first()
+                if row:
+                    return {**dict(row), "score": None, "rank_no": None, "shape_exhaustion": None,
+                            "momentum_composite": None, "composite_rank_no": None, "source": source}
+        return None
+
     def clear_priority_target(self, user_id: int) -> bool:
         """1회성 소비 처리(stock_code/stock_name → NULL). 대기 중이던 값이
         있었으면 True(로그용) — 없었으면(애초에 지정 안 됨) False."""
