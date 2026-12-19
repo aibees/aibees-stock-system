@@ -57,7 +57,11 @@ class TradeShapeTrainDailyDao:
         stmt = stmt.on_duplicate_key_update(
             **{c: stmt.inserted[c] for c in _DAILY_COLUMNS if c not in _PK}
         )
-        session.execute(stmt, norm)
+        # ⚠ session.execute(stmt, norm) 로 부르면 ORM bulk insert 경로를 타서 값이 None 인 키를 INSERT 목록에서 빼고
+        #   (행마다 None 패턴별로 묶음), ON DUPLICATE KEY UPDATE 의 new.<컬럼> 은 그대로 남아
+        #   "Unknown column 'new.…'" 로 통째로 실패한다(2026-12-03 이후 학습셋 적재 중단 원인).
+        #   Core 커넥션으로 실행해 모든 컬럼을 그대로 넣는다(None 은 NULL). 트랜잭션은 세션과 같다.
+        session.connection().execute(stmt, norm)
         return len(norm)
 
     # ------------------------------------------------------------------

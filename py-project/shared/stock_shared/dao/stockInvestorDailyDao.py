@@ -32,7 +32,9 @@ class StockInvestorDailyDao:
         stmt = stmt.on_duplicate_key_update(
             **{c: stmt.inserted[c] for c in _COLUMNS if c not in _PK}
         )
-        session.execute(stmt, norm)
+        # ORM 경로(session.execute)는 None 값 키를 INSERT 에서 빼 ON DUPLICATE 의 new.<컬럼> 이 깨진다 → Core 로 실행
+        #   (tradeShapeTrainDailyDao.upsert_daily_bulk 와 같은 문제, 2026-12-20)
+        session.connection().execute(stmt, norm)
         return len(norm)
 
     def delete_older_than(self, session, days: int) -> int:
