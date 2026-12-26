@@ -29,3 +29,20 @@ def normalize(code):
         return None
     code = str(code)
     return LEGACY_ALIASES.get(code, code)
+
+
+def resolve_run_state(active_mode, enabled_flag, has_position):
+    """화면에 보여줄 운용 상태를 지금 값으로 계산한다.
+
+    user_trade_mode.run_state 컬럼은 갱신하는 곳이 없어 실제와 어긋난다(운용 중인데 '정지' 표시) → 쓰지 않는다.
+
+      HOLDING  보유 포지션 있음(HALT 여도 매도 감시는 계속하므로 보유가 우선)
+      IDLE     자동매매 OFF · 모드 없음 · 매매정지(HALT)
+      ARMED    그 외 — 매수 대기
+    """
+    if has_position:
+        return "HOLDING"
+    mode = normalize(active_mode)
+    if enabled_flag != "Y" or not mode or mode == HALT:
+        return "IDLE"
+    return "ARMED"

@@ -88,6 +88,9 @@ def get_state():
         positions = tradeModeDaoImpl.select_holding_positions(g.db, g.current_user_id)
         state['positions'] = positions
         state['position'] = positions[0] if positions else None   # 대시보드/운용현황 하위호환(1포지션)
+        # 저장된 run_state 는 갱신되지 않는 값이라 덮어쓴다.
+        state['run_state'] = trade_mode.resolve_run_state(
+            state.get('active_mode'), state.get('enabled_flag'), bool(positions))
         state['trading'] = bool(state.get('active_mode')) and state['active_mode'] != HALT_MODE
         return ApiResponse.success(state)
     except Exception as e:
