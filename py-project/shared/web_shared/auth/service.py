@@ -94,8 +94,8 @@ PROVIDER_LABELS = {NAVER: '네이버', GOOGLE: '구글', APPLE: 'Apple'}
 CONSENT_PRIVACY = 'PRIVACY'                        # user_consent.consent_type 값
 CONSENT_TERMS = 'TERMS'
 CONSENT_AGE14 = 'AGE14'
-PRIVACY_POLICY_VERSION = '2026-10-23'     # 구글 로그인 수집 항목 추가 (프런트 privacyPolicy.js 와 같아야 함)
-TERMS_VERSION = '2026-10-10'              # 프런트 termsOfService.js 와 같아야 함
+PRIVACY_POLICY_VERSION = '2026-12-26'     # Apple 로그인·앱 안 탈퇴·보호책임자 (프런트 privacyPolicy.js 와 같아야 함)
+TERMS_VERSION = '2026-12-26'              # 프런트 termsOfService.js 와 같아야 함
 AGE14_VERSION = '1'
 # 로그인에 필요한 동의 {consent_type: 현재 버전}
 REQUIRED_CONSENTS = {CONSENT_TERMS: TERMS_VERSION, CONSENT_PRIVACY: PRIVACY_POLICY_VERSION, CONSENT_AGE14: AGE14_VERSION}

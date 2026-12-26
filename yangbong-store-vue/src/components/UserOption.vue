@@ -166,42 +166,45 @@ const deleteOpen = ref(false);
 const deleteAgree = ref(false);
 const isDeleting = ref(false);
 const deleteError = ref('');
+const DELETE_FAILED = '계정 삭제에 실패했어요. 잠시 후 다시 시도해 주세요.';
 const openDelete = () => { deleteOpen.value = true; deleteAgree.value = false; deleteError.value = ''; };
 const closeDelete = () => { if (!isDeleting.value) deleteOpen.value = false; };
 /**
  * Apple 로그인이 연결된 계정은 서버가 409 를 준다 → Apple 재인증으로 받은 코드를 붙여 다시 요청(서버가 Apple 연결 해지).
  * iOS 앱이 아니면 Apple 재인증을 할 수 없어 해지 없이 삭제한다(Apple ID 설정에서 직접 끊도록 안내).
  */
+// 400·409 를 예외가 아닌 응답으로 받는다 — aibeesApi 인터셉터는 오류를 alert 로 띄우고 상태 코드를 버린다(401 재발급만 맡긴다).
+const callDelete = (data) =>
+    aibeesApi.delete('/api/oauth/account', { data, validateStatus: (s) => s !== 401 });
+
+/** @returns {Promise<string>} 실패 사유(성공이면 빈 문자열) */
 const requestDeleteAccount = async () => {
-    try {
-        await aibeesApi.delete('/api/oauth/account');
-        return;
-    } catch (e) {
-        if (e?.response?.status !== 409) throw e;
+    let res = await callDelete();
+    if (res.status === 409) {
+        if (appleLoginAvailable()) {
+            const apple = await authorizeApple();
+            if (!apple) return 'Apple 계정 확인을 취소해서 삭제하지 않았어요.';
+            res = await callDelete({ appleAuthorizationCode: apple.authorizationCode });
+        } else {
+            res = await callDelete({ skipAppleRevoke: true });
+            if (res.data?.success) alert('Apple 연결은 iPhone 설정 > Apple 계정 > 로그인 및 보안 > Apple로 로그인에서 해제할 수 있어요.');
+        }
     }
-    if (!appleLoginAvailable()) {
-        await aibeesApi.delete('/api/oauth/account', { data: { skipAppleRevoke: true } });
-        alert('Apple 연결은 iPhone 설정 > Apple 계정 > 로그인 및 보안 > Apple로 로그인에서 해제할 수 있어요.');
-        return;
-    }
-    const apple = await authorizeApple();
-    if (!apple) throw new Error('APPLE_CANCELED');
-    await aibeesApi.delete('/api/oauth/account', { data: { appleAuthorizationCode: apple.authorizationCode } });
+    return res.data?.success ? '' : (res.data?.error?.message || DELETE_FAILED);
 };
 
 const deleteAccount = async () => {
     isDeleting.value = true;
     deleteError.value = '';
     try {
-        await requestDeleteAccount();
+        deleteError.value = await requestDeleteAccount();
+        if (deleteError.value) return;
         userSession.logoutUser();
         deleteOpen.value = false;
         mariaToast.info('계정을 삭제했어요. 그동안 이용해 주셔서 감사합니다.');
         router.replace('/home');
-    } catch (e) {
-        deleteError.value = e?.message === 'APPLE_CANCELED'
-            ? 'Apple 계정 확인을 취소해서 삭제하지 않았어요.'
-            : (e?.response?.data?.error?.message || e?.response?.data?.message || '계정 삭제에 실패했어요. 잠시 후 다시 시도해 주세요.');
+    } catch {
+        deleteError.value = DELETE_FAILED;
     } finally {
         isDeleting.value = false;
     }

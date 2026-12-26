@@ -132,13 +132,15 @@ for (;;) {
   if (Date.now() > deadline) die(`${WAIT_MIN}분 안에 빌드 처리가 끝나지 않았습니다. 나중에 같은 명령으로 다시 실행하세요.`);
   await sleep(30_000);
 }
+const versions = (await get(`/v1/apps/${app.id}/appStoreVersions?filter[platform]=IOS&limit=50`)).data;
+const stateOf = (v) => v.attributes.appVersionState || v.attributes.appStoreState;
 VERSION = VERSION || buildVersion;
+// 첫 빌드를 올리기 전에도 --check 로 메타데이터를 볼 수 있게, 편집 중인 버전 번호를 쓴다.
+if (!VERSION && CHECK) VERSION = versions.find((v) => EDITABLE.has(stateOf(v)))?.attributes.versionString;
 if (!VERSION) die('버전을 알 수 없습니다(--version 으로 지정하세요).');
 
 /* ── 3. 버전 ── */
 step(`스토어 버전 ${VERSION}`);
-const versions = (await get(`/v1/apps/${app.id}/appStoreVersions?filter[platform]=IOS&limit=50`)).data;
-const stateOf = (v) => v.attributes.appVersionState || v.attributes.appStoreState;
 const busy = versions.find((v) => IN_REVIEW.has(stateOf(v)));
 if (busy) die(`버전 ${busy.attributes.versionString} 가 이미 ${stateOf(busy)} 상태입니다. 그 심사가 끝나거나 취소된 뒤에 제출할 수 있습니다.`);
 let version = versions.find((v) => v.attributes.versionString === VERSION && EDITABLE.has(stateOf(v)))

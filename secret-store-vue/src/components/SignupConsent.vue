@@ -36,8 +36,8 @@
 
 <script setup>
 /**
- * 소셜(네이버·구글) 가입 — 가입 동의 화면(/oauth/naver/consent). 만 14세·이용약관·개인정보 수집·이용을 항목별로 받는다.
- * NaverCallback·Login(구글)이 서버 응답 consentRequired 를 받으면 { provider, consentToken, socialResult, profile } 을
+ * 소셜(네이버·구글·Apple) 가입 — 가입 동의 화면(/oauth/naver/consent). 만 14세·이용약관·개인정보 수집·이용을 항목별로 받는다.
+ * NaverCallback·Login(구글·Apple)이 서버 응답 consentRequired 를 받으면 { provider, consentToken, socialResult, profile } 을
  * sessionStorage('socialConsent')에 담아 이리로 보낸다(회원정보는 이미 저장됨). 동의하면
  * POST /api/oauth/<provider>/consent 가 동의 기록 후 토큰을 주고, 로그인 처리 뒤 홈으로 간다.
  * 취소하면 로그인하지 않는다 — 다음 소셜 로그인 때 다시 묻는다.
@@ -51,7 +51,7 @@ import { TERMS_VERSION } from '@scripts/termsOfService.js';
 const router = useRouter();
 const userSession = assUserSession();
 
-const PROVIDERS = { naver: '네이버', google: '구글' };
+const PROVIDERS = { naver: '네이버', google: '구글', apple: 'Apple' };
 
 const readPending = () => {
     try {

@@ -11,6 +11,7 @@
 #   ./ios/archive.sh --version 1.1   MARKETING_VERSION(표시 버전) 지정
 #   ./ios/archive.sh --submit        업로드 + 빌드 처리 대기 + 심사 제출(ios/asc-submit.mjs). --upload 를 포함한다
 #   ./ios/archive.sh --submit --release after   승인되면 바로 출시(기본은 manual: 승인 후 직접 출시)
+#   ./ios/archive.sh --upload --allow-no-push   Firebase 설정이 이 앱 것이 아니어도 업로드(푸시가 안 될 수 있음)
 #
 # 빌드번호(CFBundleVersion)는 기본값이 현재시각(YYYYMMDDHHMM) 이다.
 #   - pbxproj 의 CURRENT_PROJECT_VERSION 이 1 로 하드코딩돼 있어 그대로 올리면
@@ -48,6 +49,7 @@ PLIST="$BUILD_DIR/ExportOptions.plist"
 DO_WEB=1
 DO_UPLOAD=0
 DO_SUBMIT=0
+ALLOW_NO_PUSH=0
 RELEASE="manual"
 MARKETING_VERSION=""
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
@@ -58,8 +60,9 @@ while [[ $# -gt 0 ]]; do
     --submit)  DO_UPLOAD=1; DO_SUBMIT=1; shift ;;
     --release) RELEASE="${2:?--release 뒤에 manual 또는 after 가 필요합니다}"; shift 2 ;;
     --no-web)  DO_WEB=0; shift ;;
+    --allow-no-push) ALLOW_NO_PUSH=1; shift ;;
     --version) MARKETING_VERSION="${2:?--version 뒤에 버전이 필요합니다}"; shift 2 ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "알 수 없는 옵션: $1 (--help 참고)" >&2; exit 2 ;;
   esac
 done
@@ -128,6 +131,30 @@ if [[ "${SDK_VERSION%%.*}" -lt $REQUIRED_SDK_MAJOR ]]; then
   echo ">>> [경고] iOS SDK $SDK_VERSION ($(xcodebuild -version | head -1)) — 2027-04 부터 iOS ${REQUIRED_SDK_MAJOR} SDK 이상이어야 업로드됩니다. Xcode 를 올려 두세요." >&2
 fi
 
+# ── 0-1) 업로드 전 점검 — 몇 분 걸리는 빌드를 하기 전에 막는다 ────────────────
+# GoogleService-Info.plist 는 gitignore 라 예전 앱 파일이 남아 있어도 빌드는 성공하고, 푸시만 조용히 안 된다.
+APP_ID="$(node -p "require('./capacitor.config.prod.json').appId")"
+FIREBASE_PLIST="$ROOT/ios/App/App/GoogleService-Info.plist"
+FIREBASE_ID="파일 없음"
+[[ -f "$FIREBASE_PLIST" ]] && FIREBASE_ID="$(/usr/libexec/PlistBuddy -c 'Print :BUNDLE_ID' "$FIREBASE_PLIST")"
+if [[ "$FIREBASE_ID" != "$APP_ID" ]]; then
+  echo ">>> [경고] GoogleService-Info.plist 의 번들 ID 가 '$FIREBASE_ID' 입니다(앱은 $APP_ID). 이대로면 푸시가 안 될 수 있습니다." >&2
+  echo "    Firebase 콘솔에서 $APP_ID iOS 앱을 등록하고 받은 파일로 교체하세요: $FIREBASE_PLIST" >&2
+  if [[ $DO_UPLOAD -eq 1 && $ALLOW_NO_PUSH -eq 0 ]]; then
+    echo ">>> [ERROR] 업로드를 중단합니다. 푸시 없이 올리려면 --allow-no-push 를 붙이세요." >&2
+    exit 1
+  fi
+fi
+
+# --submit 은 스토어 메타데이터가 비어 있으면 어차피 제출이 안 되므로 빌드 전에 확인한다(읽기만).
+if [[ $DO_SUBMIT -eq 1 ]]; then
+  echo ">>> 심사 제출 준비 상태 확인"
+  if ! node "$ROOT/ios/asc-submit.mjs" --check ${MARKETING_VERSION:+--version "$MARKETING_VERSION"}; then
+    echo ">>> [ERROR] 위 항목을 채운 뒤 다시 실행하세요. TestFlight 에만 올리려면 --submit 대신 --upload 를 쓰세요." >&2
+    exit 1
+  fi
+fi
+
 # ── 1) 웹 자산 빌드 + 네이티브 동기화 ────────────────────────────────────────
 # cap:prod 가 .env.prd 로 빌드까지 수행한다(vite.config.js 의 mode 처리).
 # 이 단계를 건너뛰면 "직전에 아무 env 로 구워둔 dist" 가 앱에 들어간다.
@@ -136,6 +163,20 @@ if [[ $DO_WEB -eq 1 ]]; then
   npm run cap:prod
 else
   echo ">>> [1/4] 웹 빌드 생략 (--no-web) — dist/ 를 그대로 사용합니다"
+fi
+
+# 비밀상회 API 는 secret-store 도메인이다. yangbong-store 는 양봉상회 서버라 자동매매·전략 API 가 없고 회원 DB 도 다르다.
+if ! grep -rqF 'https://secret-store.chagoklabs.com/batches' ios/App/App/public/assets \
+   || grep -rqF 'https://yangbong-store.chagoklabs.com' ios/App/App/public/assets; then
+  echo ">>> [ERROR] 앱에 들어간 API 주소가 비밀상회 서버가 아닙니다. .env.prd 의 VITE_SERVER_URL·VITE_BATCH_SERVER_URL 을 확인하세요." >&2
+  exit 1
+fi
+
+# 개발용 설정(cap:dev)이 남은 채 --no-web 으로 빌드하면 localhost 를 여는 앱이 만들어진다.
+SYNCED_URL="$(node -p "require('./ios/App/App/capacitor.config.json').server?.url || ''")"
+if [[ -n "$SYNCED_URL" ]]; then
+  echo ">>> [ERROR] 앱에 개발용 서버 주소($SYNCED_URL)가 들어 있습니다. --no-web 없이 다시 실행하세요." >&2
+  exit 1
 fi
 
 # ── 2) Archive ───────────────────────────────────────────────────────────────
