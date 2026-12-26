@@ -214,3 +214,109 @@ def breakout_miss(df: pd.DataFrame, listed_shares, bad: bool, code: str, vol_lim
     vol20 = float(np.nanstd(lr, ddof=1)) if np.isfinite(lr).sum() >= 20 else None
     return {'vol_ratio': float(vr) if vr == vr else None, 'retr': float(retr), 'since_h1': int(since_h1),
             'to_h1': float(h1 / c[-1] - 1), 'cap': cap, 'amt20': amt20, 'vol20': vol20, 'reasons': reasons}
+
+
+# ── 눈 모양 신호 + 거래량 조건 (2026-12-27 사용자(대표) 승인: "3번 무조건 적용해") ─────────────────
+#   ⚠ 비밀상회 실전 매매 경로 — 승인 없이 수정·삭제 금지. 확인: app/test/test_wave2_eye_unit.py
+#   ATR 스윙 대신 눈으로 보는 큰 바닥에서 1파·눌림·하락 추세선 돌파를 잡는다.
+#     L1 : 앞뒤 PIVOT_K 봉보다 낮은 가장 최근 확정 저점(그 뒤로 안 깨짐), L0 : 그 앞의 더 낮은 저점, H0 : L0 뒤 어제까지의 최고가
+#     모양: L0 가 앞 EYE_LOW_BARS 봉의 최저, H0/L0 15%↑, 되돌림 0.382~0.786, H0 이후 5봉↑, 종가가 하락 추세선을 처음 넘음
+#     거래량(둘 중 하나):
+#       burst : 당일 거래량 >= 눌림 구간 평균 1.5배, 저점 뒤 거래량이 늘어남(후반 평균 > 전반 평균)
+#       quiet : 120일 추세가 하락이 아니면 당일 거래량은 보지 않음. 저점 뒤 거래량 증가는 어제까지로 판정
+#   프리미엄 2파에는 거래량 조건을 더한다: 120일이 하락세면 최근 10일 평균 거래량이 120일 전 10일보다 많아야 한다.
+#   시험(2023~2026, 15/10/10일·5칸·갭 1%): 6.2배, 최대 하락 -23%, 익절 나온 주 56%.
+PIVOT_K = 2
+EYE_LOW_BARS, EYE_WAVE_MIN, EYE_BURST = 120, 0.15, 1.5
+_T120 = np.arange(120) - 59.5
+
+
+def pivot_lows(low) -> np.ndarray:
+    """앞 PIVOT_K 봉보다 낮고 뒤 PIVOT_K 봉보다 낮거나 같은 저점의 봉 번호."""
+    n, k = len(low), PIVOT_K
+    ok = np.zeros(n, bool)
+    if n > 2 * k:
+        ok[k:n - k] = True
+        for d in range(1, k + 1):
+            ok[k:n - k] &= (low[k:n - k] < low[k - d:n - k - d]) & (low[k:n - k] <= low[k + d:n - k + d])
+    return np.flatnonzero(ok)
+
+
+def trend120(close) -> float:
+    """최근 120봉 로그 종가 회귀선의 기간 변화율. 음수면 하락세."""
+    return float(np.exp(_T120 @ np.log(close[-120:]) / (_T120 @ _T120) * 119) - 1)
+
+
+def premium_volume_ok(df: pd.DataFrame) -> bool:
+    """프리미엄 2파의 거래량 조건 — 하락세가 아니거나, 최근 10일 평균 거래량 > 120일 전 첫 10일 평균."""
+    c, v = df['close'].to_numpy(float), df['volume'].to_numpy(float)
+    if len(c) < 120:
+        return False
+    return trend120(c) >= 0 or v[-10:].mean() > v[-120:-110].mean() + 1
+
+
+def _volume_grows(low, vol, include_today: bool) -> bool:
+    """120봉 최저점 뒤 거래량의 후반 평균 > 전반 평균(저점 뒤 6봉 이상일 때만)."""
+    a = vol[-120:][int(low[-120:].argmin()) + 1:]
+    if not include_today:
+        a = a[:-1]
+    m = len(a) // 2
+    return len(a) >= 6 and a[m:].mean() > a[:m].mean() + 1
+
+
+def eye_signal(df: pd.DataFrame, listed_shares, bad: bool, code: str) -> dict | None:
+    """마지막 봉이 눈 모양 신호면 정보 dict(kind: burst|quiet), 아니면 None. 사전 필터는 today_signal 과 같다."""
+    n = len(df)
+    if n < MIN_BARS or bad or not str(code).endswith('0') or not listed_shares:
+        return None
+    high, low, c, v = (df[k].to_numpy(float) for k in ('high', 'low', 'close', 'volume'))
+    amt20 = float(np.mean(c[-20:] * v[-20:]))
+    cap = c[-1] * float(listed_shares)
+    if c[-1] < MIN_PRICE or amt20 < MIN_AMOUNT or cap < MIN_CAP or low.min() <= 0:
+        return None
+    i, piv = n - 1, pivot_lows(low)
+    k = int(np.searchsorted(piv, i - PIVOT_K, side='right')) - 1
+    if k < 1:
+        return None
+    e0 = int(piv[k])
+    l1 = low[e0]
+    lower = np.flatnonzero(low[piv[:k]] < l1)
+    if low[e0 + 1:].min() < l1 or not len(lower):
+        return None
+    a0 = int(piv[lower[-1]])
+    b0 = a0 + 1 + int(np.argmax(high[a0 + 1:i]))
+    l0, h0 = low[a0], high[b0]
+    if b0 >= e0 or i - b0 < 5 or a0 < EYE_LOW_BARS or low[a0 - EYE_LOW_BARS:a0].min() < l0:
+        return None
+    retr = (h0 - l1) / (h0 - l0)
+    if h0 / l0 - 1 < EYE_WAVE_MIN or not 0.382 <= retr <= 0.786:
+        return None
+    js = np.arange(b0 + 2, i)
+    slope = np.max((high[js] - h0) / (js - b0))
+    if slope >= 0 or not (c[i] > h0 + slope * (i - b0) and c[i - 1] <= h0 + slope * (i - 1 - b0)):
+        return None
+    pull = v[b0 + 1:i].mean()
+    if pull > 0 and v[i] / pull >= EYE_BURST and _volume_grows(low, v, True):
+        kind = 'burst'
+    elif trend120(c) >= 0 and _volume_grows(low, v, False):
+        kind = 'quiet'
+    else:
+        return None
+    v20 = float(v[-21:-1].mean())
+    return {'kind': kind, 'vol_ratio': float(v[i] / v20) if v20 > 0 else 0.0, 'retr': float(retr), 'since_h1': int(i - b0),
+            'h1': float(h0), 'to_h1': float(h0 / c[-1] - 1), 'cap': cap, 'amt20': amt20}
+
+
+def buy_pool(pool: list, universe: list, min_vol_pct: float, min_breadth: float, rule: str) -> tuple[list, dict]:
+    """실제로 살 후보를 순위 순으로 돌려준다. pool 항목: wave2(2파 신호)·eye(눈 모양 신호)·vol_ok(프리미엄 거래량 조건).
+    PREMIUM : 기존 게이트만. EYE : 게이트 통과 2파 중 vol_ok + 눈 모양(변동성·시장 폭 게이트는 걸지 않음 — 시험과 같은 정의).
+    순위는 프리미엄 먼저, 그 안에서 거래량 배수 큰 순."""
+    kept, info = gate_pool([r for r in pool if r.get('wave2', True)], universe, min_vol_pct, min_breadth)
+    if rule == 'EYE':
+        kept = [r for r in kept if r.get('vol_ok')]
+    out = sorted(kept, key=lambda r: (-r['vol_ratio'], r['stock_code']))
+    if rule == 'EYE':
+        have = {r['stock_code'] for r in out}
+        out += sorted([r for r in pool if r.get('eye') and r['stock_code'] not in have],
+                      key=lambda r: (-r['vol_ratio'], r['stock_code']))
+    return out, info

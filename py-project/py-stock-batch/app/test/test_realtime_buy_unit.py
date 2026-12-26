@@ -133,6 +133,10 @@ def test_gap_ref():
     ex, repo, bought = make([T('AAA', 1050), T('BBB', 500)], {'AAA': 1100, 'BBB': 505})
     ex.run(realtime=True)
     check('배치 시점 가격 대비 +4.8% → AAA skip, BBB 매수', bought and bought[0][0] == 'BBB', bought)
+    # 하락 출발은 폭과 무관하게 산다(2026-12-27)
+    ex, repo, bought = make([T('AAA', 1000), T('BBB', 500)], {'AAA': 930, 'BBB': 500})
+    ex.run()
+    check('전일 종가 대비 -7% 하락 출발 → 1순위 AAA 매수', bought and bought[0][0] == 'AAA', bought)
 
 
 def test_loss_query_fail():

@@ -59,6 +59,10 @@ COMPOSITE_MOMENTUM_COLS = ['obv_gap_norm', 'obv_slope3', 'ind_vol_ratio_today', 
 #   신호 판정이 실패하면 그날은 MOMENTUM 으로 자동 폴백한다.
 BUY_RANK_MODE_DEFAULT = 'WAVE2'
 WAVE2_TOP_N = 10
+# 매수 기준(2026-12-27 사용자(대표) 승인) — 공통코드 stock/setting/batch/WAVE2_BUY_RULE, 매 실행마다 읽는다
+#   EYE(기본) : 게이트 통과 2파 중 거래량 조건을 넘은 것 + 눈 모양 신호(wave2_breakout.eye_signal). 프리미엄 먼저, 거래량 배수 큰 순
+#   PREMIUM   : 이전 기준(게이트 통과 2파만)
+WAVE2_BUY_RULE_DEFAULT = 'EYE'
 # 눌림목 구간종목 '아깝게 빠진 종목'(화면용, 2026-12-19) — 2파 돌파인데 못 넘은 사전 조건이 이 개수 이하인 것만, 하루 최대 N개
 WAVE2_MISS_MAX_REASONS = 3
 WAVE2_MISS_TOP_N = 10
@@ -191,6 +195,8 @@ class StockBuyCheckJob(Job):
         # ── 스레드는 KIS 조회+지표계산만 수행(무 DB). 결과(비-HOLD)만 리턴 ──
         result_list = []
         composite_pool = []
+        buy_rule = self._wave2_buy_rule()
+        print(f"[매수 기준] {buy_rule}", flush=True)
         wave2_pool = []
         wave2_universe = []      # 실전 게이트 모집단(vol20·above20) — ⚠ 비밀상회 실전 매매, 승인 없이 수정·삭제 금지(파일 상단 참고)
         train_rows = []
@@ -203,7 +209,7 @@ class StockBuyCheckJob(Job):
                 futures.append(ex.submit(
                     self._process_chunk,
                     uid, engine, chunk, strategy_param, stock_option_meta,
-                    start_date, end_date, ymd,
+                    start_date, end_date, ymd, buy_rule,
                 ))
             for f in futures:
                 try:
@@ -254,7 +260,7 @@ class StockBuyCheckJob(Job):
         composite_top10 = []
         composite_rows = []          # 저장된 종합순위 행(재무 포함) — 기본 추천 보류 시 메일 본문
         try:
-            composite_top10 = self._select_top10(composite_pool, wave2_pool, ymd, wave2_universe)
+            composite_top10 = self._select_top10(composite_pool, wave2_pool, ymd, wave2_universe, buy_rule)
             if composite_top10:
                 empty_fin = {'eps': None, 'pbr': None, 'per': None, 'roe': None, 'peg': None}
                 # 재무(PER/PBR 등) — watch 게이트 종목만 스레드에서 조회해 왔기 때문에 2단계로만 뽑힌 종목은
@@ -295,7 +301,7 @@ class StockBuyCheckJob(Job):
 
         # ── 눌림목 구간종목: 2파 신호 전체 + 게이트 결과(화면 표시용 별도 테이블, 2026-12-14) ──
         #   실전 게이트·순위 산정(_select_top10)과 별개다. 실패해도 배치는 계속된다.
-        self._save_wave2_signals(wave2_pool, wave2_universe, composite_top10, ymd, miss_pool)
+        self._save_wave2_signals(wave2_pool, wave2_universe, composite_top10, ymd, miss_pool, buy_rule)
 
         # ── 메인 스레드: 후보 전체 모은 뒤 랭크 산정 → 한 번에 저장 ──
         #   기본 단계(옛 기계식 watch 게이트)는 항상 저장하되, 워커가 읽는 trade_buy_target_stock 이 아니라
@@ -353,6 +359,18 @@ class StockBuyCheckJob(Job):
             print(f"[종합순위] BUY_RANK_MODE 조회 실패 → 기본 {BUY_RANK_MODE_DEFAULT}: {e}", flush=True)
             return BUY_RANK_MODE_DEFAULT
 
+    def _wave2_buy_rule(self) -> str:
+        """공통코드 stock/setting/batch/WAVE2_BUY_RULE. 없거나 이상하거나 읽기 실패면 기본(EYE). ⚠ 실전 매수 기준."""
+        try:
+            row = self.session.execute(text(
+                "SELECT `desc` FROM master_codes WHERE `system` = 'stock' AND source = 'setting' "
+                " AND category = 'batch' AND code = 'WAVE2_BUY_RULE'")).first()
+            v = str((row[0] if row else '') or '').strip().upper()
+            return v if v in ('EYE', 'PREMIUM') else WAVE2_BUY_RULE_DEFAULT
+        except Exception as e:
+            print(f"[매수 기준] WAVE2_BUY_RULE 조회 실패 → 기본 {WAVE2_BUY_RULE_DEFAULT}: {e}", flush=True)
+            return WAVE2_BUY_RULE_DEFAULT
+
     def _setting_float(self, code: str, default: float) -> float:
         """공통코드 stock/setting/batch/<code> 숫자. 없거나 숫자가 아니거나 0~1 밖이면 기본값.
         ⚠ 실전 게이트 기준값을 읽는다 — 비밀상회 실전 매매, 승인 없이 수정·삭제 금지(파일 상단 참고)."""
@@ -368,7 +386,8 @@ class StockBuyCheckJob(Job):
             print(f"[종합순위] {code} 조회 실패 → 기본 {default}: {e}", flush=True)
         return default
 
-    def _select_top10(self, composite_pool: list, wave2_pool: list, ymd: str, wave2_universe: list = None) -> list:
+    def _select_top10(self, composite_pool: list, wave2_pool: list, ymd: str, wave2_universe: list = None,
+                      buy_rule: str = 'PREMIUM') -> list:
         """종합순위 산정 방식 선택(BUY_RANK_MODE). WAVE2 산정이 실패하면 MOMENTUM 으로 폴백.
         WAVE2 는 실전 매수 게이트(변동성 백분위·시장 폭)를 먼저 건다 — 게이트로 0건이 된 날은 폴백하지 않는다(쉬는 날)."""
         mode = self._buy_rank_mode()
@@ -377,13 +396,14 @@ class StockBuyCheckJob(Job):
                 # ⚠ 실전 게이트(비밀상회 실전 매매) — 승인 없이 수정·삭제 금지. 게이트로 0건인 날은 쉬는 날이다(폴백 금지).
                 min_vol = self._setting_float('WAVE2_MIN_VOL_PCT', WAVE2_MIN_VOL_PCT_DEFAULT)
                 min_br = self._setting_float('WAVE2_MIN_BREADTH', WAVE2_MIN_BREADTH_DEFAULT)
-                pool, info = wave2_breakout.gate_pool(wave2_pool, wave2_universe or [], min_vol, min_br)
+                pool, info = wave2_breakout.buy_pool(wave2_pool, wave2_universe or [], min_vol, min_br, buy_rule)
+                n2 = sum(1 for r in wave2_pool if r.get('wave2', True))
                 br = '모집단 없음(게이트 생략)' if info['breadth'] is None else f"{info['breadth'] * 100:.1f}%"
                 print(f"[실전 게이트] 모집단 {info['universe']}종목 · 시장 폭 {br}(하한 {min_br * 100:.0f}%) · "
-                      f"변동성 백분위 하한 {min_vol:.2f} → 2파 신호 {len(wave2_pool)}건 중 {info['kept']}건"
-                      + (' · 시장 폭 미달로 오늘은 쉼' if info['skipped_day'] else ''), flush=True)
+                      f"변동성 백분위 하한 {min_vol:.2f} → 2파 신호 {n2}건 중 {info['kept']}건"
+                      + (' · 시장 폭 미달로 2파는 쉼' if info['skipped_day'] else ''), flush=True)
                 top = self._compute_wave2_top10(pool, ymd)
-                print(f"[종합순위] WAVE2 — 2파 돌파 신호 {len(wave2_pool)}건 → {len(top)}건 순위 부여", flush=True)
+                print(f"[종합순위] WAVE2({buy_rule}) — 신호 {len(wave2_pool)}건 → {len(top)}건 순위 부여", flush=True)
                 return top
             except Exception as e:
                 print(f"[종합순위] WAVE2 산정 실패 → MOMENTUM 폴백: {e}", flush=True)
@@ -392,7 +412,7 @@ class StockBuyCheckJob(Job):
         return top
 
     def _save_wave2_signals(self, wave2_pool: list, wave2_universe: list, composite_top10: list, ymd: str,
-                            miss_pool: list | None = None) -> None:
+                            miss_pool: list | None = None, buy_rule: str = 'PREMIUM') -> None:
         """눌림목 구간종목(trade_buy_target_wave2) 저장 — 그날 2파 신호 전체에 실전 게이트 결과를 붙인다.
 
         게이트를 다시 걸지 않는다. gate_pool 을 하한 0 으로 불러 **종목별 변동성 백분위·시장 폭 값만** 얻고,
@@ -424,6 +444,13 @@ class StockBuyCheckJob(Job):
                     passed, note = False, '변동성 미달'
                 else:
                     passed, note = True, '통과'
+                if not r.get('wave2', True):
+                    passed, note = False, ''
+                if buy_rule == 'EYE':
+                    if passed and not r.get('vol_ok'):
+                        passed, note = False, '거래량 조건 미달'
+                    if not passed and r.get('eye'):
+                        passed, note = True, '통과 · 눈 모양'
                 if passed and code not in ranks:
                     note = f'{note} · 순위 {WAVE2_TOP_N}위 밖'
                 ts = r.get('today_stock') or {}
@@ -483,9 +510,9 @@ class StockBuyCheckJob(Job):
 
     @staticmethod
     def _compute_wave2_top10(wave2_pool: list, ymd: str) -> list:
-        """2파 하락 추세선 돌파 + 거래량 2배↑ 신호를 거래량 배수 큰 순으로 1~10위.
+        """buy_pool 이 순위 순으로 준 매수 후보에 1~10위를 매긴다.
         momentum_composite 칸에는 거래량 배수(신호 강도)를 넣는다 — 화면에 쓰이지 않는 칸이라 컬럼을 늘리지 않았다."""
-        ranked = sorted(wave2_pool, key=lambda r: (-r['vol_ratio'], r['stock_code']))[:WAVE2_TOP_N]
+        ranked = wave2_pool[:WAVE2_TOP_N]          # 순서는 wave2_breakout.buy_pool 이 정한다
         return [
             {
                 'ymd': ymd,
@@ -620,7 +647,8 @@ class StockBuyCheckJob(Job):
     #   반환: (watch게이트 결과 dict 리스트, 2단계 후보 lightweight dict 리스트) 튜플.
     ####################################################
     def _process_chunk(self, uid, engine: KisEngine, chunk: list, strategy_param: str,
-                       stock_option_meta: UserOptionMeta, start_date: str, end_date: str, ymd: str):
+                       stock_option_meta: UserOptionMeta, start_date: str, end_date: str, ymd: str,
+                       buy_rule: str = 'PREMIUM'):
         tag = f"u{uid}" if uid is not None else "file"
         kis_service = KisService()          # 스레드 로컬
         strategy = self._make_strategy(strategy_param)
@@ -688,8 +716,20 @@ class StockBuyCheckJob(Job):
                     idx += 1
                     continue
 
+                # 눈 모양 신호(EYE) — 조용히 돌파하는 종목을 잡으므로 당일 거래량 하한(vol_limit) 앞에서 판정한다. ⚠ 실전 매수 기준
+                bad = (str(stock.get('admin_issue') or 'N').upper() == 'Y'
+                       or str(stock.get('trading_halt') or 'N').upper() == 'Y')
+                eye = None
+                if buy_rule == 'EYE':
+                    try:
+                        eye = wave2_breakout.eye_signal(ohlcv, stock.get('listed_shares'), bad, stock_code)
+                    except Exception as e:
+                        print(f"[{tag}] 눈 모양 판정 실패 {stock_code}: {e}", flush=True)
+
                 last_volume = ohlcv.iloc[-1]['volume']
-                if last_volume < stock_option_meta.vol_limit:
+                # 하한 미달이어도 눈 모양 신호면 계속 간다. 단 기본 추천·학습셋·모집단·2파 판정에는 넣지 않는다(기존과 같음)
+                low_vol = last_volume < stock_option_meta.vol_limit
+                if low_vol and eye is None:
                     print(f"[{tag}] skip ==> 거래량 미달 / volume={last_volume}", flush=True)
                     _collect_miss(ohlcv, stock, stock_code, stock_name)
                     idx += 1
@@ -718,7 +758,7 @@ class StockBuyCheckJob(Job):
                 last_features = {c: trade_data[-1].get(c) for c in SHAPE_FEATURE_COLUMNS}
                 shape_proba = shape_score(last_features)
 
-                if result['action_type'] != 'HOLD':
+                if result['action_type'] != 'HOLD' and not low_vol:
                     fin_result = engine.get_finance_info(stock_code)
                     result['stock_code'] = stock_code
                     result['stock_name'] = stock_name
@@ -734,7 +774,7 @@ class StockBuyCheckJob(Job):
                 #    "low > sma120" 필터 결과가 여기 보존된다)
                 is_eligible = self._composite_eligible(computed, stock)
 
-                if train_row is not None:
+                if train_row is not None and not low_vol:
                     train_row['shape_proba_at_scan'] = shape_proba
                     train_row['composite_eligible'] = 'Y' if is_eligible else 'N'
                     train_row['action_type'] = result.get('action_type')
@@ -743,9 +783,7 @@ class StockBuyCheckJob(Job):
                 # 2파 하락 추세선 돌파 신호 — 오늘(마지막 봉)이 돌파일이고 거래량 2배↑ 인 종목만.
                 #   판정 실패는 이 종목만 건너뛴다(다른 후보·기존 순위에 영향 없음).
                 try:
-                    bad = (str(stock.get('admin_issue') or 'N').upper() == 'Y'
-                           or str(stock.get('trading_halt') or 'N').upper() == 'Y')
-                    w2 = wave2_breakout.today_signal(ohlcv, stock.get('listed_shares'), bad, stock_code)
+                    w2 = None if low_vol else wave2_breakout.today_signal(ohlcv, stock.get('listed_shares'), bad, stock_code)
                 except Exception as e:
                     print(f"[{tag}] 2파 판정 실패 {stock_code}: {e}", flush=True)
                     w2 = None
@@ -756,29 +794,32 @@ class StockBuyCheckJob(Job):
                 except Exception as e:
                     print(f"[{tag}] 실전 게이트 모집단 계산 실패 {stock_code}: {e}", flush=True)
                     ustat = None
-                if ustat is not None:
+                if ustat is not None and not low_vol:
                     univ_rows.append({'stock_code': stock_code, **ustat})
-                if w2 is None:
+                if w2 is None and eye is None:
                     _collect_miss(ohlcv, stock, stock_code, stock_name)   # 화면용, 게이트·순위와 무관
-                if w2 is not None:
+                sig = w2 or eye
+                if sig is not None:
                     wave2_pool.append({
+                        'wave2': w2 is not None, 'eye': eye is not None,
+                        'vol_ok': w2 is not None and wave2_breakout.premium_volume_ok(ohlcv),
                         'stock_code': stock_code,
                         'stock_name': stock_name,
                         'close': float(last_close),
                         'proba': shape_proba,
-                        'vol_ratio': w2['vol_ratio'],
+                        'vol_ratio': sig['vol_ratio'],
                         'vol20': ustat['vol20'] if ustat else None,
                         # 눌림목 구간종목 화면 표시용(게이트·순위 산정에는 쓰지 않는다)
-                        'retr': w2['retr'], 'since_h1': w2['since_h1'], 'to_h1': w2['to_h1'],
+                        'retr': sig['retr'], 'since_h1': sig['since_h1'], 'to_h1': sig['to_h1'],
                         'action_type': result['action_type'],
                         'today_stock': result['todayStock'],
                         'indicator': result['indicator'],
                         'chart_data': self._build_chart_data(trade_data),
                     })
-                    print(f"[{tag}] 2파 돌파 신호 {stock_name}({stock_code}) 거래량 {w2['vol_ratio']:.1f}배 · "
-                          f"되돌림 {w2['retr']:.2f} · H1까지 {w2['to_h1'] * 100:+.1f}%", flush=True)
+                    print(f"[{tag}] {'2파 돌파' if w2 else '눈 모양(' + eye['kind'] + ')'} 신호 {stock_name}({stock_code}) "
+                          f"거래량 {sig['vol_ratio']:.1f}배 · 되돌림 {sig['retr']:.2f} · H1까지 {sig['to_h1'] * 100:+.1f}%", flush=True)
 
-                if shape_proba is not None and is_eligible:
+                if shape_proba is not None and is_eligible and not low_vol:
                     # watch 게이트 통과 여부와 무관하게, trade_buy_target_stock 에 들어갈
                     # 행은 항상 OHLCV/지표가 채워져 있어야 한다 — result['todayStock']/
                     # ['indicator'] 는 이미 매 종목 계산돼 있으니(위 get_result_with_action)
