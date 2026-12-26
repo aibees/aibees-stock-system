@@ -143,14 +143,47 @@
                 </div>
 
             </form>
+
+            <!-- 계정 삭제: 앱스토어 심사 필수(앱 안에서 탈퇴). 서버 DELETE /api/oauth/account -->
+            <!-- 관리자·공용 조회 계정은 서버도 삭제를 막는다(403) — 버튼 대신 이유를 보여 준다(숨기면 '메뉴가 없다'로 보임) -->
+            <section v-if="!isLoading" class="danger-zone">
+                <p v-if="isSpecialUser" class="danger-note">관리자 계정은 탈퇴할 수 없어요.</p>
+                <button v-else type="button" class="danger-link" @click="openDelete">회원 탈퇴(계정 삭제)</button>
+            </section>
+        </div>
+
+        <div v-if="deleteOpen" class="del-dim" @click.self="closeDelete">
+            <section class="del-sheet" role="dialog" aria-modal="true" aria-labelledby="del-title">
+                <h2 id="del-title">계정을 삭제할까요?</h2>
+                <p>삭제하면 아래 정보가 바로 지워지고 되돌릴 수 없어요.</p>
+                <ul>
+                    <li>로그인 정보와 연결된 네이버·구글·Apple 계정 연결</li>
+                    <li>증권사 연동 키, 내 설정, 관심 종목</li>
+                    <li>자동매매 기록, 알림 수신 기기 정보</li>
+                </ul>
+                <p class="del-note">접속 기록은 관계 법령에 따라 보관할 수 있어요.</p>
+                <label class="del-check">
+                    <input v-model="deleteAgree" type="checkbox" />
+                    <span>되돌릴 수 없다는 것을 확인했어요</span>
+                </label>
+                <p v-if="deleteError" class="del-error" role="alert">{{ deleteError }}</p>
+                <div class="del-actions">
+                    <button type="button" class="del-cancel" :disabled="isDeleting" @click="closeDelete">취소</button>
+                    <button type="button" class="del-confirm" :disabled="!deleteAgree || isDeleting" @click="deleteAccount">
+                        {{ isDeleting ? '삭제 중…' : '계정 삭제' }}
+                    </button>
+                </div>
+            </section>
         </div>
     </div>
 </template>
 
 <script setup>
 import aibeesApi from '@scripts/aibeesApi.js';
+import mariaToast from '@scripts/mariaToast.js';
 import { assUserSession } from '@scripts/stores/user-stores';
 import { hasRole, WORKER_ROLE } from '@scripts/useAccess.js';
+import { appleLoginAvailable, authorizeApple } from '@scripts/appleLogin.js';
 import { THEMES, DEFAULT_THEME, getTheme, setTheme } from '@scripts/theme.js';
 
 /* ── 화면 테마(기기별) ── */
@@ -161,6 +194,56 @@ const pickTheme = (id) => {
 };
 
 const title = ref('계정 설정');
+const router = useRouter();
+
+/* ── 계정 삭제 ── */
+const deleteOpen = ref(false);
+const deleteAgree = ref(false);
+const isDeleting = ref(false);
+const deleteError = ref('');
+const DELETE_FAILED = '계정 삭제에 실패했어요. 잠시 후 다시 시도해 주세요.';
+const openDelete = () => { deleteOpen.value = true; deleteAgree.value = false; deleteError.value = ''; };
+const closeDelete = () => { if (!isDeleting.value) deleteOpen.value = false; };
+/**
+ * Apple 로그인이 연결된 계정은 서버가 409 를 준다 → Apple 재인증으로 받은 코드를 붙여 다시 요청(서버가 Apple 연결 해지).
+ * iOS 앱이 아니면 Apple 재인증을 할 수 없어 해지 없이 삭제한다(Apple ID 설정에서 직접 끊도록 안내).
+ */
+// 400·409 를 예외가 아닌 응답으로 받는다 — aibeesApi 인터셉터는 오류를 alert 로 띄우고 상태 코드를 버린다(401 재발급만 맡긴다).
+const callDelete = (data) =>
+    aibeesApi.delete('/api/oauth/account', { data, validateStatus: (s) => s !== 401 });
+
+/** @returns {Promise<string>} 실패 사유(성공이면 빈 문자열) */
+const requestDeleteAccount = async () => {
+    let res = await callDelete();
+    if (res.status === 409) {
+        if (appleLoginAvailable()) {
+            const apple = await authorizeApple();
+            if (!apple) return 'Apple 계정 확인을 취소해서 삭제하지 않았어요.';
+            res = await callDelete({ appleAuthorizationCode: apple.authorizationCode });
+        } else {
+            res = await callDelete({ skipAppleRevoke: true });
+            if (res.data?.success) alert('Apple 연결은 iPhone 설정 > Apple 계정 > 로그인 및 보안 > Apple로 로그인에서 해제할 수 있어요.');
+        }
+    }
+    return res.data?.success ? '' : (res.data?.error?.message || DELETE_FAILED);
+};
+
+const deleteAccount = async () => {
+    isDeleting.value = true;
+    deleteError.value = '';
+    try {
+        deleteError.value = await requestDeleteAccount();
+        if (deleteError.value) return;
+        userSession.logoutUser();
+        deleteOpen.value = false;
+        mariaToast.info('계정을 삭제했어요. 그동안 이용해 주셔서 감사합니다.');
+        router.replace('/login');
+    } catch {
+        deleteError.value = DELETE_FAILED;
+    } finally {
+        isDeleting.value = false;
+    }
+};
 
 const userSession = assUserSession();
 // user_id = 1 사용자는 별도 주문(추가 설정)이 예정되어 있어 분기 처리.
@@ -469,4 +552,24 @@ const save = async () => {
 @media (max-width: 480px) {
     .field-grid.two-col { grid-template-columns: 1fr; }
 }
+
+/* ── 계정 삭제 ── */
+.danger-zone { margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--sc-border); text-align: center; }
+.danger-link { min-height: 44px; padding: 0 12px; border: 0; background: transparent; color: var(--sc-text-sub); font: inherit; font-size: 14px; text-decoration: underline; cursor: pointer; }
+.danger-note { margin: 0; padding: 12px 0; font-size: 13px; color: var(--sc-text-sub); }
+.del-dim { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: flex-end; justify-content: center; background: var(--sc-overlay); }
+.del-sheet { width: 100%; max-width: 480px; box-sizing: border-box; padding: 22px 22px calc(18px + env(safe-area-inset-bottom, 0px)); border-radius: 16px 16px 0 0; background: var(--sc-surface); color: var(--sc-text); text-align: left; }
+.del-sheet h2 { margin: 0; font-size: 20px; letter-spacing: -0.5px; }
+.del-sheet p { margin: 8px 0 0; font-size: 14px; line-height: 1.5; color: var(--sc-text-sub); word-break: keep-all; }
+.del-sheet ul { margin: 12px 0 0; padding: 12px 12px 12px 30px; border-radius: 12px; background: var(--sc-surface-2); font-size: 14px; line-height: 1.7; color: var(--sc-text); }
+.del-sheet .del-note { font-size: 12.5px; color: var(--sc-text-sub); }
+.del-check { display: flex; align-items: center; gap: 8px; margin-top: 16px; font-size: 14px; cursor: pointer; }
+.del-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--sc-up); }
+.del-sheet .del-error { color: var(--sc-up); }
+.del-actions { display: flex; gap: 8px; margin-top: 18px; }
+.del-actions button { flex: 1; height: 52px; border: 0; border-radius: 12px; font: inherit; font-size: 16px; font-weight: 700; cursor: pointer; }
+.del-cancel { background: var(--sc-surface-2); color: var(--sc-text-sub); }
+.del-confirm { background: #A32D2D; color: #fff; }
+.del-confirm:disabled { opacity: .4; cursor: default; }
+@media (min-width: 700px) { .del-dim { align-items: center; } .del-sheet { border-radius: 16px; } }
 </style>

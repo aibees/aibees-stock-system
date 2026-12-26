@@ -44,6 +44,14 @@
             <!-- 구글 버튼은 GIS 가 그린다(구글 브랜드 가이드). 웹에서 클라이언트 ID 가 설정됐을 때만 보인다 -->
             <div v-show="googleReady" ref="googleBtnEl" class="lg-google"></div>
 
+            <!-- Apple 로그인(iOS 앱만). Apple 디자인 가이드: 흰 바탕·검은 로고(어두운 테마에서도 보이게)·다른 소셜 버튼과 같은 크기 -->
+            <button v-if="showApple" type="button" class="btn-apple" :disabled="isLoading" @click="applelogin">
+                <svg class="apple-logo" viewBox="0 0 17 20" width="15" height="18" aria-hidden="true">
+                    <path fill="currentColor" d="M14.1 10.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9C3.5 4.8 1.8 5.8.9 7.4c-1.9 3.3-.5 8.1 1.3 10.8.9 1.3 1.9 2.7 3.3 2.7 1.3-.1 1.8-.9 3.4-.9s2 .9 3.4.8c1.4 0 2.3-1.3 3.2-2.6 1-1.5 1.4-2.9 1.4-3-.1 0-2.8-1.1-2.8-4.6zM11.5 3c.7-.9 1.2-2.1 1.1-3.3-1 0-2.3.7-3 1.6-.7.8-1.3 2-1.1 3.2 1.1.1 2.3-.6 3-1.5z"/>
+                </svg>
+                Apple로 계속하기
+            </button>
+
             <button type="button" class="btn-naver" :disabled="isLoading" @click="naverlogin">
                 <span class="naver-n" aria-hidden="true">N</span>
                 네이버로 계속하기
@@ -96,6 +104,7 @@ import aibeesApi from '../scripts/aibeesApi.js'
 import * as StrUtils from '@/scripts/utils/stringUtils.js'
 import { assUserSession } from '../scripts/stores/user-stores';
 import { renderGoogleButton } from '@/scripts/googleLogin.js'
+import { appleLoginAvailable, authorizeApple } from '@/scripts/appleLogin.js'
 
 const userSession = assUserSession();
 const router = useRouter()
@@ -244,6 +253,42 @@ onMounted(async () => {
 })
 // ─────────────────────────────────────────────────────────────
 
+// ── Apple 로그인 (iOS 앱) ──────────────────────────────────────
+const showApple = appleLoginAvailable()
+
+const applelogin = async () => {
+    errorMsg.value = ''
+    isLoading.value = true
+    try {
+        const apple = await authorizeApple()
+        if (!apple) return   // 사용자가 취소
+        const { data } = await aibeesApi.post('/api/oauth/apple', {
+            identityToken: apple.identityToken,
+            nonce: apple.nonce,
+            givenName: apple.givenName,
+            familyName: apple.familyName,
+        })
+        const res = data.data
+        if (res.consentRequired) {
+            sessionStorage.setItem('socialConsent', JSON.stringify({
+                provider: 'apple',
+                consentToken: res.consentToken,
+                socialResult: res.socialResult,
+                profile: res.profile,
+            }))
+            return router.replace({ name: 'signup-consent' })
+        }
+        userSession.loginUser(res, autoLogin.value)
+        if (res.socialResult === 'linked') alert('기존 계정에 Apple 로그인을 연결했어요.')
+        else if (res.socialResult === 'created') alert('Apple 계정으로 가입했어요. 환영합니다!')
+        router.replace({ name: 'home' })
+    } catch (err) {
+        errorMsg.value = apiError(err, 'Apple 로그인에 실패했어요. 잠시 후 다시 시도해 주세요.')
+    } finally {
+        isLoading.value = false
+    }
+}
+
 const naverlogin = async () => {
     try {
         isLoading.value = true
@@ -385,7 +430,7 @@ const naverlogin = async () => {
 }
 
 /* ── 버튼 ── */
-.btn-primary, .btn-ghost, .btn-naver {
+.btn-primary, .btn-ghost, .btn-naver, .btn-apple {
     min-height: 50px;
     padding: 0 20px;
     border-radius: 10px;
@@ -407,6 +452,16 @@ const naverlogin = async () => {
     background: #03C75A;
     color: #fff;
     .naver-n { font-size: 18px; font-weight: 900; }
+}
+
+.btn-apple {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: 1px solid var(--sc-border-strong);
+    background: #fff;
+    color: #000;
 }
 
 /* ── 비밀번호 재설정 모달 ── */
