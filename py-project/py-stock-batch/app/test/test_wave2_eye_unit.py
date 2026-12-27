@@ -60,6 +60,13 @@ def main():
     got = [r['stock_code'] for r in W.buy_pool(pool, weak, 2 / 3, .4, 'EYE')[0]]
     check('시장 폭 미달인 날: 프리미엄은 쉬고 눈 모양만', got == ['D', 'C'], got)
 
+    ox = lambda **kv: [{**r, 'ox_score': kv.get(r['stock_code'])} for r in pool]
+    by = lambda q, rule='EYE', rank='EYE_SCORE': [r['stock_code'] for r in W.buy_pool(q, uni, 2 / 3, .4, rule, rank)[0]]
+    check('눈 점수순: 신호 종류와 상관없이 점수 높은 순', by(ox(A=.3, C=.9, D=.5)) == ['C', 'D', 'A'], by(ox(A=.3, C=.9, D=.5)))
+    check('사는 종목은 순서 방식과 상관없이 같다', set(by(ox(A=.3, B=.99, C=.9, D=.5))) == set(codes('EYE')))
+    check('점수 없는 종목은 뒤, 같은 점수는 거래량 배수 순', by(ox(A=.4, C=.4)) == ['C', 'A', 'D'], by(ox(A=.4, C=.4)))
+    check('PREMIUM 규칙은 눈 점수와 무관하게 예전 순서', by(ox(A=.9, B=.1), 'PREMIUM') == ['B', 'A'])
+
     print('[3] _process_chunk')
     from app.batches.jobs import StockBuyCheckJob as M
     from stock_shared.dto.userOptionMeta import UserOptionMeta
@@ -97,6 +104,43 @@ def main():
     check('저장 일봉에 눈 모양이 없으면 KRX 를 부르지 않는다', not run() and not asked, asked)
     saved['bars'] = as_bars(up.iloc[:-3]); asked.clear()
     check('저장 일봉이 밀려 있으면 거르지 않고 받는다', len(run()) == 1 and asked == ['003380'], asked)
+
+    check('눈 점수 입력(KRX 일봉 특징)이 함께 담긴다', res[3][0]['ox_x'] == M.chart_ox.features(as_bars(up)))
+    sig2 = {'vol_ratio': 3., 'retr': .5, 'since_h1': 9, 'to_h1': .1}
+    keep = W.today_signal; W.today_signal = lambda *a: dict(sig2)
+    meta.vol_limit = 0; krx['df'] = broken; asked.clear(); only2 = run()
+    check('기존 2파만 있는 종목도 KRX 일봉으로 점수를 만든다', len(only2) == 1 and only2[0]['wave2'] and not only2[0]['eye'] and only2[0]['ox_x'], only2 and only2[0].get('ox_x'))
+    def boom(*a, **k):
+        raise RuntimeError('KIS 오류')
+    eng.fetch_daily_bars = boom; got = run()
+    check('KRX 조회가 실패해도 신호는 남고 점수만 비운다', len(got) == 1 and got[0]['ox_x'] is None)
+    W.today_signal = keep; eng.fetch_daily_bars = fetch; krx['df'] = up; meta.vol_limit = 500000
+
+    print('[4] 순위 산정')
+    import json
+    names = M.chart_ox.NAMES
+    def model(names=names, sign=1.):
+        return json.dumps({'names': names, 'mean': [0.] * len(names), 'std': [1.] * len(names), 'coef': [sign] + [0.] * (len(names) - 1), 'bias': 0.})
+    class DB:
+        def __init__(self, rank=None, m=None, err=False): self.rank, self.m, self.err = rank, m, err
+        def execute(self, q, p=None):
+            q = str(q); row = None
+            if 'chart_ox_model' in q:
+                if self.err: raise RuntimeError('표 없음')
+                row = (7, self.m) if self.m else None
+            elif 'WAVE2_RANK' in q: row = (self.rank,) if self.rank else None
+            return SimpleNamespace(first=lambda: row)
+    def order(db, rule='EYE', x=dict(A=-1., C=0., D=2.)):
+        job.session = db
+        q = [{**r, 'stock_name': r['stock_code'], 'close': 1., 'proba': None, 'action_type': 'HOLD', 'today_stock': {}, 'indicator': {}, 'chart_data': [],
+              'ox_x': [x[r['stock_code']]] + [0.] * (len(names) - 1) if r['stock_code'] in x else None} for r in pool]
+        return [r['stock_code'] for r in job._select_top10([], q, '20261228', uni, rule)], q
+    check('기본값은 눈 점수순', order(DB(m=model()))[0] == ['D', 'C', 'A'], order(DB(m=model()))[0])
+    check('모델이 바뀌면 순서도 바뀐다', order(DB(m=model(sign=-1.)))[0] == ['A', 'C', 'D'])
+    check('공통코드 VOLUME 이면 이전 순서', order(DB('VOLUME', model()))[0] == ['A', 'D', 'C'])
+    for n, db in (('모델이 없으면', DB()), ('특징 이름이 다르면', DB(m=model(names[::-1]))), ('모델 조회가 실패하면', DB(err=True)), ('모델 값이 깨졌으면', DB(m='{'))):
+        check(f'{n} 거래량순으로 이어 간다', order(db)[0] == ['A', 'D', 'C'], order(db)[0])
+    check('PREMIUM 규칙은 이전 순서 그대로', order(DB(m=model()), 'PREMIUM')[0] == ['B', 'A'])
 
     top = M.StockBuyCheckJob._compute_wave2_top10(res[3], '20261203')
     check('저장할 순위 행이 만들어진다', top[0]['composite_rank_no'] == 1 and top[0]['todayStock'] and top[0]['chart_data'])

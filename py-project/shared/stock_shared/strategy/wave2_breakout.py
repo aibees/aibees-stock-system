@@ -330,10 +330,13 @@ def eye_signal(df: pd.DataFrame, listed_shares, bad: bool, code: str) -> dict | 
             'h1': float(h0), 'to_h1': float(h0 / c[-1] - 1), 'cap': cap, 'amt20': amt20}
 
 
-def buy_pool(pool: list, universe: list, min_vol_pct: float, min_breadth: float, rule: str) -> tuple[list, dict]:
+def buy_pool(pool: list, universe: list, min_vol_pct: float, min_breadth: float, rule: str,
+             rank: str = 'VOLUME') -> tuple[list, dict]:
     """실제로 살 후보를 순위 순으로 돌려준다. pool 항목: wave2(2파 신호)·eye(눈 모양 신호)·vol_ok(프리미엄 거래량 조건).
     PREMIUM : 기존 게이트만. EYE : 게이트 통과 2파 중 vol_ok + 눈 모양(변동성·시장 폭 게이트는 걸지 않음 — 시험과 같은 정의).
-    순위는 프리미엄 먼저, 그 안에서 거래량 배수 큰 순."""
+    순위(rank) — 사는 조건은 같고 순서만 다르다. PREMIUM 규칙에서는 쓰지 않는다(이전 기준 그대로).
+      EYE_SCORE : 두 신호를 나누지 않고 ox_score(차트 O/X 를 배운 눈 점수) 높은 순. 같거나 없으면 거래량 배수 큰 순, 점수 없는 종목은 뒤.
+      VOLUME    : 이전 순서. 프리미엄 먼저, 그 안에서 거래량 배수 큰 순."""
     kept, info = gate_pool([r for r in pool if r.get('wave2', True)], universe, min_vol_pct, min_breadth)
     if rule == 'EYE':
         kept = [r for r in kept if r.get('vol_ok')]
@@ -342,4 +345,7 @@ def buy_pool(pool: list, universe: list, min_vol_pct: float, min_breadth: float,
         have = {r['stock_code'] for r in out}
         out += sorted([r for r in pool if r.get('eye') and r['stock_code'] not in have],
                       key=lambda r: (-r['vol_ratio'], r['stock_code']))
+        if rank == 'EYE_SCORE':
+            score = lambda r: -1.0 if r.get('ox_score') is None else r['ox_score']
+            out.sort(key=lambda r: (-score(r), -r['vol_ratio'], r['stock_code']))
     return out, info

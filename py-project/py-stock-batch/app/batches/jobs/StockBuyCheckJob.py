@@ -1,3 +1,4 @@
+import json
 import pprint
 import time
 
@@ -22,6 +23,7 @@ from stock_shared.dao.tradeShapeTrainDailyDao import TradeShapeTrainDailyDao
 from stock_shared.db.database import dbConn
 from stock_shared.ml.shape_features import SHAPE_FEATURE_COLUMNS
 from stock_shared.ml.shape_model import score as shape_score
+from stock_shared.ml import chart_ox
 from stock_shared.strategy import wave2_breakout
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -65,9 +67,13 @@ BUY_RANK_MODE_DEFAULT = 'WAVE2'
 WAVE2_TOP_N = 10
 # 매수 기준(2026-12-27 사용자(대표) 승인) — 공통코드 stock/setting/batch/WAVE2_BUY_RULE, 매 실행마다 읽는다
 #   눈 모양 신호는 한국거래소(KRX) 시세로 판정한다(_krx_ohlcv_for_eye) — 나머지는 통합(UN) 시세
-#   EYE(기본) : 게이트 통과 2파 중 거래량 조건을 넘은 것 + 눈 모양 신호(wave2_breakout.eye_signal). 프리미엄 먼저, 거래량 배수 큰 순
+#   EYE(기본) : 게이트 통과 2파 중 거래량 조건을 넘은 것 + 눈 모양 신호(wave2_breakout.eye_signal). 순서는 아래 WAVE2_RANK
 #   PREMIUM   : 이전 기준(게이트 통과 2파만)
 WAVE2_BUY_RULE_DEFAULT = 'EYE'
+# 매수 후보 순서(2026-12-27 사용자(대표) 지시: "눈 점수를 제일 추천하는 것으로") — 공통코드 stock/setting/batch/WAVE2_RANK, 매 실행마다 읽는다
+#   EYE_SCORE(기본) : 기존 2파·눈 모양을 나누지 않고, 차트 O/X 답을 배운 모델(chart_ox_model 최신)이 O 라고 볼 확률이 높은 순
+#   VOLUME          : 이전 순서(기존 2파 먼저, 거래량 배수 큰 순). 모델을 못 읽은 날도 이 순서로 간다
+WAVE2_RANK_DEFAULT = 'EYE_SCORE'
 # 눌림목 구간종목 '아깝게 빠진 종목'(화면용, 2026-12-19) — 2파 돌파인데 못 넘은 사전 조건이 이 개수 이하인 것만, 하루 최대 N개
 WAVE2_MISS_MAX_REASONS = 3
 WAVE2_MISS_TOP_N = 10
@@ -376,6 +382,38 @@ class StockBuyCheckJob(Job):
             print(f"[매수 기준] WAVE2_BUY_RULE 조회 실패 → 기본 {WAVE2_BUY_RULE_DEFAULT}: {e}", flush=True)
             return WAVE2_BUY_RULE_DEFAULT
 
+    def _wave2_rank(self) -> str:
+        """공통코드 stock/setting/batch/WAVE2_RANK. 없거나 이상하거나 읽기 실패면 기본(EYE_SCORE). ⚠ 실전 매수 순서."""
+        try:
+            row = self.session.execute(text(
+                "SELECT `desc` FROM master_codes WHERE `system` = 'stock' AND source = 'setting' "
+                " AND category = 'batch' AND code = 'WAVE2_RANK'")).first()
+            v = str((row[0] if row else '') or '').strip().upper()
+            return v if v in ('EYE_SCORE', 'VOLUME') else WAVE2_RANK_DEFAULT
+        except Exception as e:
+            print(f"[매수 순서] WAVE2_RANK 조회 실패 → 기본 {WAVE2_RANK_DEFAULT}: {e}", flush=True)
+            return WAVE2_RANK_DEFAULT
+
+    def _score_by_eye(self, wave2_pool: list) -> bool:
+        """후보마다 ox_score(0~1, 차트 O/X 최신 모델이 O 라고 볼 확률)를 채운다. 모델을 못 쓰면 False(거래량순으로 간다). ⚠ 실전 매수 순서."""
+        try:
+            row = self.session.execute(text("SELECT model_id, model_json FROM chart_ox_model ORDER BY model_id DESC LIMIT 1")).first()
+            model = json.loads(row[1]) if row else None
+            if not model or model.get('names') != chart_ox.NAMES:
+                print('[매수 순서] 눈 점수 모델이 없거나 지금 특징과 맞지 않음 → 거래량순', flush=True)
+                return False
+            scores = {}
+            for r in wave2_pool:
+                p = float(chart_ox.predict(model, r['ox_x'])[0]) if r.get('ox_x') else None
+                scores[r['stock_code']] = p if p is not None and np.isfinite(p) else None
+            for r in wave2_pool:
+                r['ox_score'] = scores[r['stock_code']]
+            print(f"[매수 순서] 눈 점수 모델 {row[0]}번 · 점수 {sum(v is not None for v in scores.values())}/{len(scores)}건", flush=True)
+            return True
+        except Exception as e:
+            print(f"[매수 순서] 눈 점수 계산 실패 → 거래량순: {e}", flush=True)
+            return False
+
     def _setting_float(self, code: str, default: float) -> float:
         """공통코드 stock/setting/batch/<code> 숫자. 없거나 숫자가 아니거나 0~1 밖이면 기본값.
         ⚠ 실전 게이트 기준값을 읽는다 — 비밀상회 실전 매매, 승인 없이 수정·삭제 금지(파일 상단 참고)."""
@@ -401,14 +439,17 @@ class StockBuyCheckJob(Job):
                 # ⚠ 실전 게이트(비밀상회 실전 매매) — 승인 없이 수정·삭제 금지. 게이트로 0건인 날은 쉬는 날이다(폴백 금지).
                 min_vol = self._setting_float('WAVE2_MIN_VOL_PCT', WAVE2_MIN_VOL_PCT_DEFAULT)
                 min_br = self._setting_float('WAVE2_MIN_BREADTH', WAVE2_MIN_BREADTH_DEFAULT)
-                pool, info = wave2_breakout.buy_pool(wave2_pool, wave2_universe or [], min_vol, min_br, buy_rule)
+                rank = self._wave2_rank() if buy_rule == 'EYE' else 'VOLUME'
+                if rank == 'EYE_SCORE' and wave2_pool and not self._score_by_eye(wave2_pool):
+                    rank = 'VOLUME'
+                pool, info = wave2_breakout.buy_pool(wave2_pool, wave2_universe or [], min_vol, min_br, buy_rule, rank)
                 n2 = sum(1 for r in wave2_pool if r.get('wave2', True))
                 br = '모집단 없음(게이트 생략)' if info['breadth'] is None else f"{info['breadth'] * 100:.1f}%"
                 print(f"[실전 게이트] 모집단 {info['universe']}종목 · 시장 폭 {br}(하한 {min_br * 100:.0f}%) · "
                       f"변동성 백분위 하한 {min_vol:.2f} → 2파 신호 {n2}건 중 {info['kept']}건"
                       + (' · 시장 폭 미달로 2파는 쉼' if info['skipped_day'] else ''), flush=True)
                 top = self._compute_wave2_top10(pool, ymd)
-                print(f"[종합순위] WAVE2({buy_rule}) — 신호 {len(wave2_pool)}건 → {len(top)}건 순위 부여", flush=True)
+                print(f"[종합순위] WAVE2({buy_rule}·{rank}) — 신호 {len(wave2_pool)}건 → {len(top)}건 순위 부여", flush=True)
                 return top
             except Exception as e:
                 print(f"[종합순위] WAVE2 산정 실패 → MOMENTUM 폴백: {e}", flush=True)
@@ -455,7 +496,9 @@ class StockBuyCheckJob(Job):
                     if passed and not r.get('vol_ok'):
                         passed, note = False, '거래량 조건 미달'
                     if not passed and r.get('eye'):
-                        passed, note = True, '통과 · 눈 모양'
+                        passed, note = True, '통과'
+                if passed and r.get('ox_score') is not None:
+                    note = f"{note} · 눈 점수 {r['ox_score'] * 100:.0f}"
                 if passed and code not in ranks:
                     note = f'{note} · 순위 {WAVE2_TOP_N}위 밖'
                 ts = r.get('today_stock') or {}
@@ -667,6 +710,11 @@ class StockBuyCheckJob(Job):
             same_scale = abs(c[-1] / float(ohlcv['close'].iloc[-2]) - 1) < 0.1
             if same_scale and not wave2_breakout.eye_ready(np.array(h), np.array(l), np.array(c)):
                 return None
+        return self._fetch_krx_daily(engine, code, today)
+
+    @staticmethod
+    def _fetch_krx_daily(engine: KisEngine, code: str, today: date) -> pd.DataFrame | None:
+        """오늘까지의 한국거래소(KRX) 일봉. 오늘 KRX 거래가 없으면 None."""
         start = (today - timedelta(days=int(OHLCV_MIN_BARS * 1.6))).strftime('%Y%m%d')
         for attempt in range(3):
             try:
@@ -756,7 +804,7 @@ class StockBuyCheckJob(Job):
                 # 눈 모양 신호(EYE) — 조용히 돌파하는 종목을 잡으므로 당일 거래량 하한(vol_limit) 앞에서 판정한다. ⚠ 실전 매수 기준
                 bad = (str(stock.get('admin_issue') or 'N').upper() == 'Y'
                        or str(stock.get('trading_halt') or 'N').upper() == 'Y')
-                eye = None
+                eye = krx = None
                 if buy_rule == 'EYE':
                     try:
                         krx = self._krx_ohlcv_for_eye(engine, stock_code, ohlcv)
@@ -839,7 +887,18 @@ class StockBuyCheckJob(Job):
                     _collect_miss(ohlcv, stock, stock_code, stock_name)   # 화면용, 게이트·순위와 무관
                 sig = w2 or eye
                 if sig is not None:
+                    # 눈 점수 입력 — 모델이 KRX 일봉으로 배웠으므로 같은 시세로 만든다. 실패하면 점수 없이 뒤 순서로 간다
+                    ox_x = None
+                    if buy_rule == 'EYE':
+                        try:
+                            if krx is None:
+                                krx = self._fetch_krx_daily(engine, stock_code, pd.to_datetime(ohlcv['datetime']).dt.date.iloc[-1])
+                            if krx is not None:
+                                ox_x = chart_ox.features(krx.rename(columns={k: f'{k}_price' for k in ('open', 'high', 'low', 'close')}).to_dict('records'))
+                        except Exception as e:
+                            print(f"[{tag}] 눈 점수 입력 실패 {stock_code}: {e}", flush=True)
                     wave2_pool.append({
+                        'ox_x': ox_x,
                         'wave2': w2 is not None, 'eye': eye is not None,
                         'vol_ok': w2 is not None and wave2_breakout.premium_volume_ok(ohlcv),
                         'stock_code': stock_code,

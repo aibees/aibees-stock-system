@@ -12,7 +12,7 @@
     마지막 학습 뒤 새로 고르거나 바꾼 답이 MIN_NEW 개 이상이고 배운 답의 NEW_RATIO 이상일 때 돈다.
     의견 글은 숫자 모델이 읽지 못한다 — 의견에서 나온 기준은 stock_shared.ml.chart_ox.FEATURES 에 사람이 옮기고 VERSION 을 올린다(그러면 바로 다시 배운다).
 
-⚠ 실전 매수(StockBuyCheckJob)와 연결돼 있지 않다.
+⚠ 여기서 새로 배운 모델은 다음 StockBuyCheckJob 부터 실전 매수 후보의 순서를 정한다(공통코드 WAVE2_RANK=EYE_SCORE). 사는 조건은 바꾸지 않는다.
 """
 import json
 import random
