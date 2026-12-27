@@ -34,7 +34,7 @@ PROTECTED_USER_IDS = {1, _KIS_USER_ID}
 # user_id 열로 지우는 테이블. user_master 는 마지막.
 _ACCOUNT_DELETE_TABLES = (
     'user_notification', 'stock_ai_job_subscriber', 'device_push_token', 'user_refresh_token',
-    'user_interest_groups', 'user_stock_search', 'user_persona',
+    'user_interest_groups', 'user_stock_search', 'user_persona', 'chart_ox_answer',
     'stock_sell_request', 'trade_sell_target_stock', 'trade_buy_target_priority', 'user_limit_order',
     'trade_worker_manual_buy', 'trade_worker_manual_sell', 'trade_worker_position', 'trade_worker_log',
     'trade_log', 'trade_mode_change_log', 'user_holdings', 'user_wallet',
