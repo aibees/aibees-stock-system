@@ -46,6 +46,8 @@ class RecoBuyExecutor(BaseBuyExecutor):
     #   ※ 최우선타겟은 이 게이트를 타지 않는다(_resolve_price 참고).
     # 2026-12-19: 기본값 2% → 1% (사용자(대표) 승인). 2023~2026 2파 신호(시총 100억↑·게이트) 기준
     #   |갭|≤2% 승률 38.8%·건당 +3.1% → |갭|≤1% 42.9%·+4.1%(현행 매도). 유저별 값(gap_block_pct)이 있으면 그 값이 우선.
+    # 2026-12-27: **오른 갭만** 차단한다. 하락 출발은 폭과 무관하게 산다(사용자(대표) 승인).
+    #   매수 기준 EYE(wave2_breakout.buy_pool) 2023~2026 5칸 계좌: 위아래 1% 3.8배/-15% → 위로만 1% 7.5배/-19%.
     DEFAULT_GAP_BLOCK_PCT = Decimal("0.01")   # 1%
 
     def _gap_block_pct(self) -> Decimal:
@@ -178,7 +180,7 @@ class RecoBuyExecutor(BaseBuyExecutor):
             return price
 
         ref_close = Decimal(str(ref_close))
-        gap_pct = abs(price - ref_close) / ref_close
+        gap_pct = (price - ref_close) / ref_close      # 부호 있음 — 음수(하락 출발)는 막지 않는다
         limit = self._gap_block_pct()
 
         # 최우선타겟은 갭 크기와 무관하게 통과시킨다(2026-10-01 사용자 결정 — 한도 없음).
@@ -203,6 +205,9 @@ class RecoBuyExecutor(BaseBuyExecutor):
                 cand.code, float(gap_pct * 100), ref_label, ref_close, price, float(limit * 100),
             )
             return None
+        if gap_pct < -limit:
+            self.wlog.info("[매수] %s 하락 출발 %.2f%%(기준가=%s, 현재가=%s) → 매수 진행",
+                           cand.code, float(gap_pct * 100), ref_close, price)
         return price
 
     def _buy_order_spec(self) -> str | None:
