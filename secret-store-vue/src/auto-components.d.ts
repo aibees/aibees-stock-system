@@ -20,6 +20,7 @@ declare module 'vue' {
     IndicatorMiniChart: typeof import('./components/common/comp/IndicatorMiniChart.vue')['default']
     LwStockChart: typeof import('./components/common/comp/LwStockChart.vue')['default']
     MiniCandles: typeof import('./components/common/comp/MiniCandles.vue')['default']
+    OxChart: typeof import('./components/common/comp/OxChart.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     SAutoInput: typeof import('./components/common/comp/SAutoInput.vue')['default']

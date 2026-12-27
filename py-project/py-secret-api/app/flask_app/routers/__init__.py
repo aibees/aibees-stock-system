@@ -33,6 +33,8 @@ _SECRET_ONLY_BLUEPRINTS = [
     ("app.flask_app.routers.router_manual_sell",   "manual_sell_bp",    "/api/v1/auto-trade/manual-sell"),
     # 최우선타겟 지정 — 매매 워커가 읽는다(2026-11-19 router_stocks 에서 분리, 경로는 그대로 /api/v1/stocks/buy-target/priority)
     ("app.flask_app.routers.router_priority_target", "priority_bp",     "/api/v1/stocks"),
+    # 차트 O/X 문제(2026-12-27) — sql/stock/015
+    ("app.flask_app.routers.router_chart_ox",      "chart_ox_bp",       "/api/v1/chart-ox"),
     # ("app.flask_app.routers.router_upbit",       "upbit_bp",          "/api/v1/upbit"),
 ]
 
