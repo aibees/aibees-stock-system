@@ -67,12 +67,37 @@ def main():
     job = M.StockBuyCheckJob.__new__(M.StockBuyCheckJob)
     meta = UserOptionMeta(); meta.vol_limit = 500000
     eng = SimpleNamespace(get_daily_ohlcv=lambda *a, **k: up.copy(), get_finance_info=lambda c: {})
+    # 통합 시세(up)는 신호, KRX 는 따로 준다 — 눈 모양은 KRX 로만 판정해야 한다
+    asked, saved = [], {'bars': []}
+    def as_bars(df):
+        return [{'trade_date': r['datetime'].date(), **{f'{k}_price': r[k] for k in ('open', 'high', 'low', 'close')},
+                 'volume': r['volume']} for r in df.to_dict('records')]
+    krx = {'df': up}
+    def fetch(code, a, b, **k):
+        asked.append(code); return as_bars(krx['df'])
+    eng.fetch_daily_bars = fetch
+    M.Session = lambda *_: __import__('contextlib').nullcontext()
+    M.StockOhlcvDailyDao = lambda: SimpleNamespace(select_bars=lambda *a: saved['bars'])
     stock = [{'stock_code': '003380', 'stock_name': '시험', 'listed_shares': sh}]
     res = job._process_chunk(None, eng, stock, 'KOSPI_1', meta, '', '', '20261203', 'EYE')
     check('거래량 하한 미달 눈 모양이 후보에 든다', len(res[3]) == 1 and res[3][0]['eye'] and not res[3][0]['wave2'], [len(x) for x in res])
     check('기본 추천·2단계·학습셋·모집단에는 안 든다', not (res[0] or res[1] or res[2] or res[4]), [len(x) for x in res])
     old = job._process_chunk(None, eng, stock, 'KOSPI_1', meta, '', '', '20261203', 'PREMIUM')
     check('PREMIUM 이면 이전처럼 건너뛴다', not old[3])
+    run = lambda: job._process_chunk(None, eng, stock, 'KOSPI_1', meta, '', '', '20261203', 'EYE')[3]
+    saved['bars'] = as_bars(up.iloc[:-1]); asked.clear()
+    check('저장 일봉이 돌파 직전 모양이면 KRX 를 받아 판정', len(run()) == 1 and asked == ['003380'], asked)
+    krx['df'] = broken
+    check('통합 시세로는 돌파여도 KRX 로 못 넘었으면 신호 아님', not run())
+    krx['df'] = up.iloc[:-1]
+    check('오늘 KRX 거래가 없으면 신호 아님', not run())
+    krx['df'] = up
+    flat = up.iloc[:-1].copy(); flat[['open', 'high', 'low', 'close']] = 10400.
+    saved['bars'] = as_bars(flat); asked.clear()
+    check('저장 일봉에 눈 모양이 없으면 KRX 를 부르지 않는다', not run() and not asked, asked)
+    saved['bars'] = as_bars(up.iloc[:-3]); asked.clear()
+    check('저장 일봉이 밀려 있으면 거르지 않고 받는다', len(run()) == 1 and asked == ['003380'], asked)
+
     top = M.StockBuyCheckJob._compute_wave2_top10(res[3], '20261203')
     check('저장할 순위 행이 만들어진다', top[0]['composite_rank_no'] == 1 and top[0]['todayStock'] and top[0]['chart_data'])
     print(f'\n통과 {len(PASS)} · 실패 {len(FAIL)}')

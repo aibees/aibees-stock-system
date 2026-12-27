@@ -264,6 +264,42 @@ def _volume_grows(low, vol, include_today: bool) -> bool:
     return len(a) >= 6 and a[m:].mean() > a[:m].mean() + 1
 
 
+def _eye_shape(high, low, piv, k: int, i: int) -> dict | None:
+    """눈 모양의 틀(L0→H0→L1, 하락 추세선). i 는 판정하는 봉이고 i 봉의 값은 쓰지 않는다. k 는 L1 로 볼 piv 의 순번."""
+    if k < 1:
+        return None
+    e0 = int(piv[k])
+    l1 = low[e0]
+    lower = np.flatnonzero(low[piv[:k]] < l1)
+    if low[e0 + 1:i].min(initial=np.inf) < l1 or not len(lower):
+        return None
+    a0 = int(piv[lower[-1]])
+    b0 = a0 + 1 + int(np.argmax(high[a0 + 1:i]))
+    l0, h0 = low[a0], high[b0]
+    if b0 >= e0 or i - b0 < 5 or a0 < EYE_LOW_BARS or low[a0 - EYE_LOW_BARS:a0].min() < l0:
+        return None
+    if h0 / l0 - 1 < EYE_WAVE_MIN or not 0.382 <= (h0 - l1) / (h0 - l0) <= 0.786:
+        return None
+    js = np.arange(b0 + 2, i)
+    slope = np.max((high[js] - h0) / (js - b0))
+    return None if slope >= 0 else {'b0': b0, 'h0': h0, 'l1': l1, 'l0': l0, 'slope': slope}
+
+
+def eye_ready(high, low, close) -> bool:
+    """**전일까지의 봉**만 보고 오늘 눈 모양 신호가 날 수 있는 종목인지(추세선 아래에서 대기 중). 당일 시세를 새로 받을 종목을
+    추리는 용도라 놓치면 안 된다 — 오늘 저가에 따라 달라지는 L1 후보는 둘 다 본다."""
+    n = len(low)
+    if n < MIN_BARS - 1:
+        return False
+    piv = pivot_lows(np.append(low, np.inf))          # 오늘 저가를 모르므로 가장 느슨하게
+    last = len(piv) - 1
+    for k in ([last, last - 1] if last >= 0 and piv[last] == n - PIVOT_K else [last]):
+        s = _eye_shape(high, low, piv, k, n)
+        if s is not None and close[-1] <= s['h0'] + s['slope'] * (n - 1 - s['b0']):
+            return True
+    return False
+
+
 def eye_signal(df: pd.DataFrame, listed_shares, bad: bool, code: str) -> dict | None:
     """마지막 봉이 눈 모양 신호면 정보 dict(kind: burst|quiet), 아니면 None. 사전 필터는 today_signal 과 같다."""
     n = len(df)
@@ -275,25 +311,12 @@ def eye_signal(df: pd.DataFrame, listed_shares, bad: bool, code: str) -> dict | 
     if c[-1] < MIN_PRICE or amt20 < MIN_AMOUNT or cap < MIN_CAP or low.min() <= 0:
         return None
     i, piv = n - 1, pivot_lows(low)
-    k = int(np.searchsorted(piv, i - PIVOT_K, side='right')) - 1
-    if k < 1:
+    s = _eye_shape(high, low, piv, int(np.searchsorted(piv, i - PIVOT_K, side='right')) - 1, i)
+    if s is None or low[i] < s['l1']:
         return None
-    e0 = int(piv[k])
-    l1 = low[e0]
-    lower = np.flatnonzero(low[piv[:k]] < l1)
-    if low[e0 + 1:].min() < l1 or not len(lower):
-        return None
-    a0 = int(piv[lower[-1]])
-    b0 = a0 + 1 + int(np.argmax(high[a0 + 1:i]))
-    l0, h0 = low[a0], high[b0]
-    if b0 >= e0 or i - b0 < 5 or a0 < EYE_LOW_BARS or low[a0 - EYE_LOW_BARS:a0].min() < l0:
-        return None
+    b0, h0, l1, l0, slope = s['b0'], s['h0'], s['l1'], s['l0'], s['slope']
     retr = (h0 - l1) / (h0 - l0)
-    if h0 / l0 - 1 < EYE_WAVE_MIN or not 0.382 <= retr <= 0.786:
-        return None
-    js = np.arange(b0 + 2, i)
-    slope = np.max((high[js] - h0) / (js - b0))
-    if slope >= 0 or not (c[i] > h0 + slope * (i - b0) and c[i - 1] <= h0 + slope * (i - 1 - b0)):
+    if not (c[i] > h0 + slope * (i - b0) and c[i - 1] <= h0 + slope * (i - 1 - b0)):
         return None
     pull = v[b0 + 1:i].mean()
     if pull > 0 and v[i] / pull >= EYE_BURST and _volume_grows(low, v, True):

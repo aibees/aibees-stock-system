@@ -4,6 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 
+import numpy as np
 import pandas as pd
 
 from app.batches.jobs.job import Job
@@ -16,11 +17,14 @@ from app.ext_services.kis.keyLoader import list_kis_user_ids
 from app.ext_services.kis.component.KisStockService import KisService
 from stock_shared.strategy.reco import RecoStrategy
 from stock_shared.dto.userOptionMeta import UserOptionMeta
+from stock_shared.dao.stockOhlcvDailyDao import StockOhlcvDailyDao
 from stock_shared.dao.tradeShapeTrainDailyDao import TradeShapeTrainDailyDao
+from stock_shared.db.database import dbConn
 from stock_shared.ml.shape_features import SHAPE_FEATURE_COLUMNS
 from stock_shared.ml.shape_model import score as shape_score
 from stock_shared.strategy import wave2_breakout
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 
 # 최근 N일(캘린더) 내 매수추천에 등장했던 종목은 오늘 다시 조건을 만족해도
@@ -60,6 +64,7 @@ COMPOSITE_MOMENTUM_COLS = ['obv_gap_norm', 'obv_slope3', 'ind_vol_ratio_today', 
 BUY_RANK_MODE_DEFAULT = 'WAVE2'
 WAVE2_TOP_N = 10
 # 매수 기준(2026-12-27 사용자(대표) 승인) — 공통코드 stock/setting/batch/WAVE2_BUY_RULE, 매 실행마다 읽는다
+#   눈 모양 신호는 한국거래소(KRX) 시세로 판정한다(_krx_ohlcv_for_eye) — 나머지는 통합(UN) 시세
 #   EYE(기본) : 게이트 통과 2파 중 거래량 조건을 넘은 것 + 눈 모양 신호(wave2_breakout.eye_signal). 프리미엄 먼저, 거래량 배수 큰 순
 #   PREMIUM   : 이전 기준(게이트 통과 2파만)
 WAVE2_BUY_RULE_DEFAULT = 'EYE'
@@ -646,6 +651,38 @@ class StockBuyCheckJob(Job):
     #   각 스레드는 자기 KisEngine(고유 appkey) 과 독립 KisService/전략 인스턴스를 사용한다.
     #   반환: (watch게이트 결과 dict 리스트, 2단계 후보 lightweight dict 리스트) 튜플.
     ####################################################
+    def _krx_ohlcv_for_eye(self, engine: KisEngine, code: str, ohlcv: pd.DataFrame) -> pd.DataFrame | None:
+        """눈 모양 판정용 한국거래소(KRX) 일봉. 오늘 신호가 날 수 없는 종목이면 None. ⚠ 실전 매수 기준
+
+        배치 본류의 ohlcv 는 통합(UN, NXT 포함) 시세라 종가·거래량이 KRX 와 다르다. 눈 모양 신호는 KRX 일봉
+        (stock_ohlcv_daily)으로 검증했으므로 같은 시세로 판정한다. 전 종목을 두 번 조회하지 않도록 저장된 일봉의
+        전일까지 모양으로 먼저 거르고(eye_ready), 남은 종목만 KIS 에서 KRX 시세를 새로 받는다.
+        저장된 일봉이 밀렸거나 수정주가가 바뀌었으면 거르지 않고 바로 새로 받는다."""
+        days = pd.to_datetime(ohlcv['datetime']).dt.date
+        today = days.iloc[-1]
+        with Session(dbConn.engine) as session:
+            old = StockOhlcvDailyDao().select_bars(session, code, days.iloc[0], today - timedelta(days=1))
+        if len(old) >= wave2_breakout.MIN_BARS and str(old[-1]['trade_date'])[:10] == str(days.iloc[-2]):
+            h, l, c = ([float(r[k]) for r in old] for k in ('high_price', 'low_price', 'close_price'))
+            same_scale = abs(c[-1] / float(ohlcv['close'].iloc[-2]) - 1) < 0.1
+            if same_scale and not wave2_breakout.eye_ready(np.array(h), np.array(l), np.array(c)):
+                return None
+        start = (today - timedelta(days=int(OHLCV_MIN_BARS * 1.6))).strftime('%Y%m%d')
+        for attempt in range(3):
+            try:
+                bars = engine.fetch_daily_bars(code, start, today.strftime('%Y%m%d'), call_gap=0.3)
+                break
+            except Exception as e:
+                if attempt == 2:
+                    raise
+                print(f"[눈 모양] {code} KRX 시세 재시도: {e}", flush=True)
+                time.sleep(1)
+        if not bars or bars[-1]['trade_date'] != today:
+            return None                    # 오늘 KRX 거래가 없는 종목
+        df = pd.DataFrame(bars[-OHLCV_MIN_BARS:]).rename(columns={
+            'trade_date': 'datetime', 'open_price': 'open', 'high_price': 'high', 'low_price': 'low', 'close_price': 'close'})
+        return df
+
     def _process_chunk(self, uid, engine: KisEngine, chunk: list, strategy_param: str,
                        stock_option_meta: UserOptionMeta, start_date: str, end_date: str, ymd: str,
                        buy_rule: str = 'PREMIUM'):
@@ -722,7 +759,9 @@ class StockBuyCheckJob(Job):
                 eye = None
                 if buy_rule == 'EYE':
                     try:
-                        eye = wave2_breakout.eye_signal(ohlcv, stock.get('listed_shares'), bad, stock_code)
+                        krx = self._krx_ohlcv_for_eye(engine, stock_code, ohlcv)
+                        if krx is not None:
+                            eye = wave2_breakout.eye_signal(krx, stock.get('listed_shares'), bad, stock_code)
                     except Exception as e:
                         print(f"[{tag}] 눈 모양 판정 실패 {stock_code}: {e}", flush=True)
 
