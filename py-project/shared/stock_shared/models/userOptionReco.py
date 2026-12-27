@@ -48,6 +48,10 @@ class UserOptionReco(Base):
     trail_dual             = Column(TINYINT(1), nullable=True)  # 트레일링 이중 라인 사용
     trail_fib_use          = Column(TINYINT(1), nullable=True)  # 피보나치 되돌림 트레일 사용
     trail_fib_level        = Column(DECIMAL(5, 3), nullable=True)  # 피보나치 되돌림 레벨 (0.382/0.5/0.618)
+    trail_step_use         = Column(TINYINT(1), nullable=True)  # 계단식 익절 사용 (기본 0, sql/stock/018)
+    trail_step_start_pct   = Column(DECIMAL(6, 4), nullable=True)  # 첫 계단 수익률 (기본 0.10)
+    trail_step_pct         = Column(DECIMAL(6, 4), nullable=True)  # 계단 간격 (기본 0.05)
+    trail_step_max_pct     = Column(DECIMAL(6, 4), nullable=True)  # 도달 즉시 전량 매도 (기본 0.50)
     time_stop_extend       = Column(TINYINT(1), nullable=True)  # 타임스탑 연장 허용 (기본 1)
     time_stop_band         = Column(DECIMAL(6, 4), nullable=True)  # 정체 판정 수익밴드 (기본 0.02)
     time_stop_grace        = Column(Integer, nullable=True)  # 신고가 갱신 허용 봉수 (기본 3)
@@ -95,6 +99,10 @@ class UserOptionReco(Base):
         "trail_dual",
         "trail_fib_use",
         "trail_fib_level",
+        "trail_step_use",
+        "trail_step_start_pct",
+        "trail_step_pct",
+        "trail_step_max_pct",
         "time_stop_extend",
         "time_stop_band",
         "time_stop_grace",

@@ -80,6 +80,15 @@ def _f(v, default=0.0):
         return default
 
 
+def _bar_after_entry(bar: dict, pos: dict) -> bool:
+    """이 일봉이 매수일보다 뒤의 봉인가. 날짜를 알 수 없으면 기존처럼 True."""
+    bar_ymd = str(bar.get("datetime") or "")[:10].replace("-", "")
+    entry_ymd = str(pos.get("entry_ymd") or "").replace("-", "")[:8]
+    if len(bar_ymd) != 8 or len(entry_ymd) != 8:
+        return True
+    return bar_ymd > entry_ymd
+
+
 #: 설정 변경 감지 대상 — 모드별 옵션 테이블에서 얹은 UserOptionMeta 접두어
 _MODE_OPTION_PREFIXES = ("reco_", "etf_switch_")
 
@@ -298,7 +307,12 @@ class SellStrategy:
         # 여기서는 그 값을 신뢰하되, **전일 확정봉(prev)의 high 로 한 번 보정**한다.
         # worker 재시작·주말 공백·소켓 끊김 구간에서 놓친 고점을 복구하기 위한 안전망.
         # curr(당일 봉)는 09:00 시점이라 아직 시가 근처지만 포함해도 손해는 없다.
-        curr_high, prev_high = _f(curr.get("high")), _f(prev.get("high"))
+        #
+        # ⚠ 매수 당일 봉은 쓰지 않는다. 봉의 고가에는 **사기 전** 가격이 섞여 있어, 장중에 산 종목이
+        #   닿은 적 없는 +10% 를 '도달'로 오인해 다음 날 개장에 팔린다(계단식 익절, 2026-12-27).
+        #   매수 이후의 당일 고점은 SellExecutor 가 실시간으로 기록한다.
+        curr_high = _f(curr.get("high")) if _bar_after_entry(curr, pos) else 0.0
+        prev_high = _f(prev.get("high")) if _bar_after_entry(prev, pos) else 0.0
         new_ph = max(old_ph, prev_high, curr_high)
         if advance:
             bars_held = old_bars + 1

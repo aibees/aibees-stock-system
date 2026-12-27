@@ -256,6 +256,19 @@ const GROUPS = [
                 k: 'take_profit_pct', label: '이익', unit: '%', type: 'pct', def: 0.30,
                 min: 5, max: 100, step: 5,
             },
+            { k: 'trail_step_use', label: '계단식 익절', type: 'bool', def: 0 },
+            {
+                k: 'trail_step_start_pct', label: '첫 계단', unit: '%', type: 'pct', def: 0.10,
+                min: 3, max: 50, step: 1,
+            },
+            {
+                k: 'trail_step_pct', label: '계단 간격', unit: '%', type: 'pct', def: 0.05,
+                min: 1, max: 20, step: 1,
+            },
+            {
+                k: 'trail_step_max_pct', label: '마지막 계단(도달하면 바로 매도)', unit: '%', type: 'pct', def: 0.50,
+                min: 10, max: 100, step: 5,
+            },
         ],
     },
     {
@@ -377,6 +390,11 @@ const ALL_KEYS = ALL_FIELDS.map(f => f.k);
  *  - 값이 함수면 true 반환 시 비활성 (복합 조건용)
  */
 const DISABLE_RULES = {
+    // 계단식 익절을 켜면 고정 익절과 트레일링 대신 계단만 쓴다(RecoStrategy._apply_trail_step)
+    take_profit_pct: () => isOn('trail_step_use'),
+    trail_step_start_pct: 'trail_step_use',
+    trail_step_pct: 'trail_step_use',
+    trail_step_max_pct: 'trail_step_use',
     trail_activate_pct: 'use_trailing',
     k_trail_atr: 'use_trailing',
     trail_floor_pct: 'use_trailing',
@@ -507,6 +525,12 @@ const errors = computed(() => {
     const hard = form.max_hold_bars_hard === '' ? FIELD_MAP.max_hold_bars_hard.def : Number(form.max_hold_bars_hard);
     if (hard < hold) {
         e.max_hold_bars_hard = `절대 보유 한도(${hard}봉)는 보유 한도(${hold}봉) 이상이어야 합니다.`;
+    }
+    if (isOn('trail_step_use')) {
+        const stepVal = (k) => (form[k] === '' ? defNum(FIELD_MAP[k]) : Number(form[k]));
+        if (stepVal('trail_step_max_pct') <= stepVal('trail_step_start_pct')) {
+            e.trail_step_max_pct = '마지막 계단은 첫 계단보다 커야 합니다.';
+        }
     }
     return e;
 });

@@ -67,7 +67,7 @@
                                 <span class="t-time">08:00~20:00</span>
                                 <div class="t-body">
                                     <b class="t-title">매도 감시</b>
-                                    <p>가격이 손절선(-{{ sl }}%)이나 익절선(+{{ tp }}%)에 닿는 순간 바로 팝니다.
+                                    <p>가격이 손절선(-{{ sl }}%)에 닿거나 {{ stepOn ? '계단식 익절 조건이 되면' : `익절선(+${tp}%)에 닿으면` }} 바로 팝니다.
                                         산 날에도 바로 감시가 시작돼요.</p>
                                 </div>
                             </li>
@@ -148,7 +148,13 @@
                                 <span class="s-val">-{{ sl }}%</span>
                                 <p>산 가격보다 {{ sl }}% 내려가는 순간</p>
                             </div>
-                            <div class="s-card up">
+                            <div v-if="stepOn" class="s-card up">
+                                <span class="s-label">계단식 익절</span>
+                                <span class="s-val">+{{ stepStart }}%부터</span>
+                                <p>+{{ stepStart }}%에 닿으면 매도선이 +{{ stepStart }}%에 생기고, {{ stepPct }}% 더 오를 때마다 매도선도 따라 올라가요.
+                                    매도선 아래로 되밀리거나 +{{ stepMax }}%에 닿으면 팝니다</p>
+                            </div>
+                            <div v-else class="s-card up">
                                 <span class="s-label">익절</span>
                                 <span class="s-val">+{{ tp }}%</span>
                                 <p>산 가격보다 {{ tp }}% 오르는 순간</p>
@@ -158,7 +164,7 @@
                                 <span class="s-val">{{ holdDays }}거래일</span>
                                 <p>손절·익절 없이 {{ holdDays }}거래일이 지나면 그날 아침 9시에 정리</p>
                             </div>
-                            <div class="s-card" :class="{ dim: !trailOn }">
+                            <div v-if="!stepOn" class="s-card" :class="{ dim: !trailOn }">
                                 <span class="s-label">트레일링</span>
                                 <span class="s-val">{{ trailOn ? '사용' : '미사용' }}</span>
                                 <p v-if="trailOn">+{{ trailAct }}% 이상 오른 뒤, 최고가에서 일정 폭 밀리면</p>
@@ -168,7 +174,8 @@
 
                         <p class="ex">
                             예) 10,000원에 샀다면 → {{ won(10000 * (1 - sl / 100)) }}원 이하 손절 ·
-                            {{ won(10000 * (1 + tp / 100)) }}원 이상 익절
+                            <template v-if="stepOn">{{ won(10000 * (1 + stepStart / 100)) }}원에 닿은 뒤 그 아래로 되밀리면 익절</template>
+                            <template v-else>{{ won(10000 * (1 + tp / 100)) }}원 이상 익절</template>
                         </p>
 
                         <div v-if="holdExtend" class="rule">
@@ -274,6 +281,10 @@ const pctStr = (ratio) => (Math.round(ratio * 1000) / 10).toString();   // 0.1 �
 
 const sl        = computed(() => pctStr(num(o.value.stop_loss_pct, 0.05)));
 const tp        = computed(() => pctStr(num(o.value.take_profit_pct, 0.30)));
+const stepOn    = computed(() => num(o.value.trail_step_use, 0) === 1);
+const stepStart = computed(() => pctStr(num(o.value.trail_step_start_pct, 0.10)));
+const stepPct   = computed(() => pctStr(num(o.value.trail_step_pct, 0.05)));
+const stepMax   = computed(() => pctStr(num(o.value.trail_step_max_pct, 0.50)));
 const trailOn   = computed(() => num(o.value.use_trailing, 1) === 1);
 const trailAct  = computed(() => pctStr(num(o.value.trail_activate_pct, 0.08)));
 const holdDays  = computed(() => num(o.value.max_hold_bars, 12));
@@ -302,7 +313,7 @@ const faqs = computed(() => [
     },
     {
         q: '산 날 바로 팔릴 수도 있나요?',
-        a: `네. 사자마자 손절(-${sl.value}%)·익절(+${tp.value}%) 감시가 시작됩니다. 장중에 크게 움직이면 그날 팔릴 수 있어요.`,
+        a: `네. 사자마자 손절(-${sl.value}%)·익절(${stepOn.value ? `+${stepStart.value}%부터 계단식` : `+${tp.value}%`}) 감시가 시작됩니다. 장중에 크게 움직이면 그날 팔릴 수 있어요.`,
     },
     {
         q: '추천 목록이 낮에 계속 바뀌는데, 어떤 걸 사나요?',

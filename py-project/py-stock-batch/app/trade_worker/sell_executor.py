@@ -505,7 +505,18 @@ class BaseSellExecutor(ABC):
             # ATR 은 daily 평가가 남긴 last_atr 우선, 없으면 진입 시점 ATR.
             atr = float(pos.get("last_atr") or pos.get("entry_atr") or 0)
             line, src = s._trail_line_of(entry, p, atr)
+            prev_line = float(pos.get("trail_line") or 0)
             pos["trail_line"] = round(line, 2)
+
+        # 계단식은 '도달했다'는 기록이 곧 매도선이다. 장 마감 flush 전에 worker 가 재시작돼도
+        # 잃지 않도록 계단이 올라간 순간(종목당 몇 번뿐)에만 바로 저장한다.
+        if src == "step" and pos["trail_line"] > prev_line:
+            self.wlog.info("[매도] %s 계단 도달 @%s → 매도선 %s", symbol, price, pos["trail_line"])
+            try:
+                self.repo.update_position_state(self.cfg.user_id, symbol, {
+                    "peak_high": round(p, 4), "trail_line": pos["trail_line"]})
+            except Exception as e:  # noqa: BLE001  (장 마감 flush 가 다시 저장한다)
+                self.wlog.warn("[매도] %s 계단 저장 실패: %s", symbol, e)
 
         self._log_peak(symbol, p, pos.get("trail_line"), src)
 

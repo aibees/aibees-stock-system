@@ -33,6 +33,13 @@ class RecoSellExecutor(BaseSellExecutor):
             return "SELL_STOP_LOSS"
         if target and price >= target:
             return "SELL_PROFIT"
-        if trail and price <= trail:
+        # 트레일링을 끈 뒤에도 DB 에 남은 옛 trail_line 이 다시 읽힐 수 있다 → 꺼져 있으면 보지 않는다.
+        strategy = getattr(self.strategy, "strategy", None)
+        if trail and price <= trail and getattr(strategy, "use_trailing", True):
+            # 계단식은 계단에 '막 도달한' 틱에서 가격 = 매도선 = 고점이 된다.
+            # 되밀린 것이 아니므로 팔지 않고, 고점 아래로 내려온 틱부터 판다.
+            peak = _toDecimal(pos.get("peak_high"))
+            if getattr(strategy, "trail_step_use", False) and peak and price >= peak:
+                return None
             return "SELL_TRAIL"
         return None

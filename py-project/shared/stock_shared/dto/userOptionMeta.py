@@ -121,6 +121,10 @@ class UserOptionMeta:
         self.reco_trail_dual            = None   # 1=ATR 라인까지 포함해 먼저 닿는 쪽 0=ATR 제외
         self.reco_trail_fib_use         = None   # 피보나치 되돌림 트레일 사용 여부 (1/0)
         self.reco_trail_fib_level       = None   # 되돌림 비율: 0.382 | 0.5 | 0.618
+        self.reco_trail_step_use        = None   # 계단식 익절 사용 여부 (1/0). 켜면 익절·다른 트레일 라인을 대신한다
+        self.reco_trail_step_start_pct  = None   # 첫 계단 수익률 (0.10=+10%)
+        self.reco_trail_step_pct        = None   # 계단 간격 (0.05=5%)
+        self.reco_trail_step_max_pct    = None   # 도달 즉시 전량 매도하는 마지막 계단 (0.50=+50%)
         self.reco_time_stop_extend      = None
         self.reco_time_stop_band        = None
         self.reco_time_stop_grace       = None

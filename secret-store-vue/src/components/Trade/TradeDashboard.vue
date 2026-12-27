@@ -111,7 +111,8 @@
                     <div v-else-if="!options" class="d-empty">데이터를 불러올 수 없습니다.</div>
                     <dl v-else class="d-rows two-col">
                         <div class="d-row"><dt>손절</dt><dd>-{{ pct(options.stop_loss_pct, 0.05) }}%</dd></div>
-                        <div class="d-row"><dt>익절</dt><dd>+{{ pct(options.take_profit_pct, 0.30) }}%</dd></div>
+                        <div class="d-row"><dt>익절</dt><dd v-if="bool(options.trail_step_use, 0)">+{{ pct(options.trail_step_start_pct, 0.10) }}%부터 {{ pct(options.trail_step_pct, 0.05) }}%씩 계단</dd>
+                            <dd v-else>+{{ pct(options.take_profit_pct, 0.30) }}%</dd></div>
                         <div class="d-row"><dt>트레일링</dt><dd>{{ bool(options.use_trailing, 1) ? '사용' : '미사용' }}</dd></div>
                         <div class="d-row"><dt>보유 한도</dt><dd>{{ options.max_hold_bars ?? 12 }}봉</dd></div>
                         <div class="d-row"><dt>RSI 신뢰구간</dt><dd>{{ options.rsi_ideal_low ?? 40 }} ~ {{ options.rsi_ideal_high ?? 65 }}</dd></div>

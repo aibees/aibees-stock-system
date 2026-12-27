@@ -90,6 +90,16 @@ class RecoStrategy(StockStrategy):
         self.trail_fib_use   = False   # 사용 여부 (기본 미사용)
         self.trail_fib_level = 0.382   # 0.382 | 0.5 | 0.618
 
+        # ── 계단식 익절 (2026-12-27, 사용자 지시) ─────────────────────────────
+        # 고점수익이 start(+10%)에 닿으면 매도선을 +10%에 두고, 이후 step(+5%)마다 한 칸씩
+        # 올린다(+15% 도달 → 매도선 +15%). 매도선으로 되밀리면 전량, max(+50%) 도달 시 전량.
+        # 켜면 익절(take_profit_pct)과 다른 트레일링 라인(ATR·하락폭·반납·피보나치)을 **대신한다**.
+        # 손절·타임스탑은 그대로다. 적용 방식은 _apply_trail_step 참고.
+        self.trail_step_use       = False
+        self.trail_step_start_pct = 0.10
+        self.trail_step_pct       = 0.05
+        self.trail_step_max_pct   = 0.50
+
         # ── #4 동적 타임스탑 ────────────────────────────────────────────────
         # 보유한도(max_hold_bars) 도달해도 (1) 의미있는 수익 + (2) 추세유지(20일선 위)
         # + (3) 최근 grace봉 내 신고가 갱신(추세가 살아있음) 이면 매도를 보류하고
@@ -204,6 +214,10 @@ class RecoStrategy(StockStrategy):
             'trail_dual':             _bool(user_info.reco_trail_dual),
             'trail_fib_use':          _bool(user_info.reco_trail_fib_use),
             'trail_fib_level':        _f(user_info.reco_trail_fib_level),
+            'trail_step_use':         _bool(user_info.reco_trail_step_use),
+            'trail_step_start_pct':   _f(user_info.reco_trail_step_start_pct),
+            'trail_step_pct':         _f(user_info.reco_trail_step_pct),
+            'trail_step_max_pct':     _f(user_info.reco_trail_step_max_pct),
             'time_stop_extend':       _bool(user_info.reco_time_stop_extend),
             'time_stop_band':         _f(user_info.reco_time_stop_band),
             'time_stop_grace':        _f(user_info.reco_time_stop_grace, int),
@@ -226,6 +240,23 @@ class RecoStrategy(StockStrategy):
         for attr, val in overrides.items():
             if val is not None:
                 setattr(self, attr, val)
+        self._apply_trail_step()
+
+    def _apply_trail_step(self) -> None:
+        """계단식 익절이 켜져 있으면 트레일링·익절 설정을 계단 값으로 바꾼다.
+
+        실시간 고점 추적·라인 재계산·일봉 평가가 모두 use_trailing / trail_activate_pct /
+        take_profit_pct / _trail_line_of 만 보므로, 여기 한 곳만 바꾸면 전 경로에 같이 적용된다.
+        """
+        if not self.trail_step_use:
+            return
+        if self.trail_step_start_pct <= 0 or self.trail_step_pct <= 0 \
+                or self.trail_step_max_pct <= self.trail_step_start_pct:
+            # 잘못된 값으로 매도선이 엉뚱한 곳에 서지 않게 기본값으로 되돌린다.
+            self.trail_step_start_pct, self.trail_step_pct, self.trail_step_max_pct = 0.10, 0.05, 0.50
+        self.use_trailing = True
+        self.trail_activate_pct = self.trail_step_start_pct - 1e-9   # 정확히 +10% 도달이 부동소수 오차로 빠지지 않게
+        self.take_profit_pct = self.trail_step_max_pct
 
     def get_action(self, trade_data: list[dict], user_info: UserOptionMeta) -> Action:
         pass
@@ -258,11 +289,19 @@ class RecoStrategy(StockStrategy):
               = 여러 라인 중 먼저 도달하는 쪽에서 매도.
           trail_dual=False              → ATR 라인 제외, 설정된 라인들의 최댓값.
 
-        반환 태그: 'atr' | 'floor' | 'drawdown' | 'giveback' | 'fib'
+          trail_step_use=True           → 위 라인을 모두 무시하고 계단 라인만 쓴다.
+              = 진입가 * (1 + 고점이 도달한 가장 높은 계단)
+
+        반환 태그: 'atr' | 'floor' | 'drawdown' | 'giveback' | 'fib' | 'step'
 
         ※ 활성 여부(trail_activate_pct 게이트)는 호출부에서 판정한다.
           이 메서드는 라인 값만 산출한다.
         """
+        if self.trail_step_use and entry:
+            gain = min((peak - entry) / entry, self.trail_step_max_pct)
+            n = max(int((gain - self.trail_step_start_pct) / self.trail_step_pct + 1e-9), 0)
+            return entry * (1 + self.trail_step_start_pct + n * self.trail_step_pct), 'step'
+
         if atr and atr > 0:
             atr_line, atr_src = peak - self.k_trail_atr * atr, 'atr'
         else:

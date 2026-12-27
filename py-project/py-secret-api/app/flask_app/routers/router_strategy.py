@@ -113,6 +113,10 @@ _RECO_COLS: dict[str, str] = {
     'trail_dual':           'tinyint',
     'trail_fib_use':        'tinyint',
     'trail_fib_level':      'fib_level',
+    'trail_step_use':       'tinyint',
+    'trail_step_start_pct': 'step_pct',
+    'trail_step_pct':       'step_pct',
+    'trail_step_max_pct':   'step_pct',
     'time_stop_extend':     'tinyint',
     'time_stop_band':       'decimal',
     'time_stop_grace':      'int',
@@ -135,6 +139,9 @@ _RECO_COLS: dict[str, str] = {
 
 # 시가갭 차단 기준 허용 범위(비율). 0.5% 미만은 호가 단위 노이즈에도 매번 걸려 매수가 사실상 막힌다.
 _GAP_PCT_RANGE = (0.005, 0.30)
+
+# 계단식 익절 비율 허용 범위
+_STEP_PCT_RANGE = (0.01, 1.0)
 
 # core 진입신호 mode 허용값
 _SIGNAL_MODES = ('off', 'golden', 'slope')
@@ -291,10 +298,10 @@ def _validate_reco_body(body: dict, is_admin: bool = False):
                     f'{k} 는 {" / ".join(_MA20_SIGNAL_MODES)} 중 하나여야 합니다.')
             clean[k] = str(v)
 
-        elif col_type == 'gap_pct':
+        elif col_type in ('gap_pct', 'step_pct'):
             if not isinstance(v, (int, float)) or isinstance(v, bool):
                 return None, _error('INVALID_FIELD', f'{k} 는 숫자여야 합니다.')
-            lo, hi = _GAP_PCT_RANGE
+            lo, hi = _GAP_PCT_RANGE if col_type == 'gap_pct' else _STEP_PCT_RANGE
             if not (lo <= float(v) <= hi):
                 return None, _error(
                     'INVALID_FIELD', f'{k} 는 {lo} ~ {hi} (={lo * 100:g}% ~ {hi * 100:g}%) 사이여야 합니다.')
@@ -537,6 +544,10 @@ _WORKER_SELL_FIELDS = [
     ('trail_dual',         'ATR 이중감시',       'bool', 1),
     ('trail_fib_use',      '피보나치 되돌림 사용', 'bool', 0),
     ('trail_fib_level',    '되돌림 비율',        'num',  0.382),
+    ('trail_step_use',       '계단식 익절 사용',  'bool', 0),
+    ('trail_step_start_pct', '첫 계단',          'pct',  0.10),
+    ('trail_step_pct',       '계단 간격',        'pct',  0.05),
+    ('trail_step_max_pct',   '마지막 계단',      'pct',  0.50),
     ('max_hold_bars',      '보유 한도',          'bars', 12),
     ('time_stop_extend',   '추세생존 시 연장',    'bool', 1),
     ('time_stop_band',     '정체 판정 밴드',      'pct',  0.02),
