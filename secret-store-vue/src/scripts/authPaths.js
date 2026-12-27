@@ -4,4 +4,10 @@
  */
 export const AUTH_PATHS = ['/login', '/signup', '/oauth/naver', '/oauth/naver/consent'];
 
-export const isAuthPath = (path) => AUTH_PATHS.includes(path);
+/** 로그인 없이 누구나 여는 안내 문서. App Store 심사·스토어 등록에 쓰는 주소라 경로를 바꾸지 않는다. */
+export const PUBLIC_DOC_PATHS = ['/privacy', '/terms', '/support'];
+
+export const isAuthPath = (path) => {
+    const p = path.length > 1 ? path.replace(/\/+$/, '') : path;
+    return AUTH_PATHS.includes(p) || PUBLIC_DOC_PATHS.includes(p);
+};

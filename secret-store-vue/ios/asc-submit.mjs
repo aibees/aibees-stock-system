@@ -104,7 +104,10 @@ function explain(e) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* ── 1. 앱 ── */
-const BUNDLE_ID = JSON.parse(readFileSync(resolve(ROOT, 'capacitor.config.prod.json'), 'utf8')).appId;
+// 번들 ID 는 Xcode 프로젝트에서 읽는다 — capacitor.config 의 appId 는 안드로이드 이름(하이픈 불가)이라 iOS 와 다르다(2026-12-26).
+const BUNDLE_ID = readFileSync(resolve(ROOT, 'ios/App/App.xcodeproj/project.pbxproj'), 'utf8')
+    .match(/PRODUCT_BUNDLE_IDENTIFIER = "?([^";]+)"?;/)?.[1];
+if (!BUNDLE_ID) die('Xcode 프로젝트에서 번들 ID 를 찾지 못했습니다.');
 step(`앱 찾기 (${BUNDLE_ID})`);
 const app = (await get(`/v1/apps?filter[bundleId]=${encodeURIComponent(BUNDLE_ID)}`)).data[0];
 if (!app) die(`App Store Connect 에 ${BUNDLE_ID} 앱이 없습니다. 웹에서 새 앱을 먼저 등록하세요.`);

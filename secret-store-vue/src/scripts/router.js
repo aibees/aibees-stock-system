@@ -12,6 +12,7 @@ const AdGate = () => import('@/components/AdGate.vue');
 const NaverCallback = () => import('@/components/NaverCallback.vue');
 const SignupConsent = () => import('@/components/SignupConsent.vue');
 const Signup = () => import('@/components/Signup.vue');
+const PublicDoc = () => import('@/components/PublicDoc.vue');
 
 // ----- import components -----
 import Home from '@/components/Home.vue'
@@ -68,6 +69,10 @@ const routes = [
         name: "signup",
         component: Signup
     },
+    // 개인정보 처리방침·이용약관·고객지원. 비로그인 공개 경로(authPaths.PUBLIC_DOC_PATHS).
+    { path: "/privacy", name: "privacy", component: PublicDoc, props: { doc: 'privacy' } },
+    { path: "/terms", name: "terms", component: PublicDoc, props: { doc: 'terms' } },
+    { path: "/support", name: "support", component: PublicDoc, props: { doc: 'support' } },
     {
         path: "/user-option",
         name: "user-option",
@@ -192,7 +197,7 @@ const getRouteList = async (preloaded = null) => {
   }
 }
 
-// 로그인 없이 열 수 있는 화면은 로그인·가입 흐름뿐이다(authPaths.js). 홈을 포함한 나머지는 전부 로그인 필요.
+// 로그인 없이 열 수 있는 화면은 로그인·가입 흐름과 안내 문서(/privacy 등)뿐이다(authPaths.js). 홈을 포함한 나머지는 전부 로그인 필요.
 
 export const setRouterToApp = async () => {
     // 로그인 상태면 권한 요청을 메뉴 요청과 "동시에" 시작한다(예전엔 메뉴 → 첫 이동 가드 → 권한 순으로 직렬).

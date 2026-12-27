@@ -150,6 +150,11 @@
                 <p v-if="isSpecialUser" class="danger-note">관리자 계정은 탈퇴할 수 없어요.</p>
                 <button v-else type="button" class="danger-link" @click="openDelete">회원 탈퇴(계정 삭제)</button>
             </section>
+            <nav v-if="!isLoading" class="doc-links" aria-label="안내 문서">
+                <RouterLink to="/privacy">개인정보 처리방침</RouterLink>
+                <RouterLink to="/terms">이용약관</RouterLink>
+                <RouterLink to="/support">고객지원</RouterLink>
+            </nav>
         </div>
 
         <div v-if="deleteOpen" class="del-dim" @click.self="closeDelete">
@@ -553,6 +558,8 @@ const save = async () => {
     .field-grid.two-col { grid-template-columns: 1fr; }
 }
 
+.doc-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 18px; }
+.doc-links a { display: inline-flex; align-items: center; min-height: 44px; font-size: 13px; color: var(--sc-text-sub); text-decoration: none; }
 /* ── 계정 삭제 ── */
 .danger-zone { margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--sc-border); text-align: center; }
 .danger-link { min-height: 44px; padding: 0 12px; border: 0; background: transparent; color: var(--sc-text-sub); font: inherit; font-size: 14px; text-decoration: underline; cursor: pointer; }

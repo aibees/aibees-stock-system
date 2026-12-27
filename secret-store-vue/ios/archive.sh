@@ -26,12 +26,12 @@
 #   ASC_KEY_ID      키 ID. AuthKey_XXXXXXXXXX.p8 의 XXXXXXXXXX 부분
 #   ASC_ISSUER_ID   Issuer ID (App Store Connect > 사용자 및 액세스 > 통합)
 #   ASC_KEY_PATH    .p8 파일 경로 (생략 시 secret-store-vue/AuthKey_<ASC_KEY_ID>.p8)
-#   ※ 키는 49JM9DT87K 를 쓴다. 7PFAYQMD47 은 401 로 거절된다(2026-11).
+#   ※ 키는 7W7TPXLDH7(팀 XQ4FHT4N2Y)를 쓴다. 49JM9DT87K 는 이전 팀 키다(2026-12-26).
 #   또는 ios/asc.env.local 에 같은 이름으로 적어 두면 자동으로 읽는다.
 # 이 값들을 주면 archive 단계도 Apple 과 통신해 프로비저닝/인증서를 자동 갱신한다
 # (-allowProvisioningUpdates). 주지 않으면 Xcode 에 로그인된 계정으로 서명한다.
 #
-# 번들 ID 는 pbxproj 의 PRODUCT_BUNDLE_IDENTIFIER(com.chagoklabs.secretstore)를 그대로 쓴다(2026-11-19 변경).
+# 번들 ID 는 pbxproj 의 PRODUCT_BUNDLE_IDENTIFIER(com.chagoklabs.secret-store)를 그대로 쓴다(2026-12-26 변경, 안드로이드는 secretstore 유지).
 # =============================================================================
 set -euo pipefail
 
@@ -40,7 +40,7 @@ ROOT="$(pwd)"
 
 PROJECT="ios/App/App.xcodeproj"
 SCHEME="App"
-TEAM_ID="454UQ5VBD9"             # pbxproj 의 DEVELOPMENT_TEAM
+TEAM_ID="XQ4FHT4N2Y"             # pbxproj 의 DEVELOPMENT_TEAM
 BUILD_DIR="$ROOT/ios/App/build"  # ios/.gitignore 에 이미 포함된 경로
 ARCHIVE="$BUILD_DIR/App.xcarchive"
 EXPORT_DIR="$BUILD_DIR/export"
@@ -75,7 +75,7 @@ fi
 
 # ── App Store Connect 인증 플래그 (3개가 모두 있을 때만 사용) ────────────────
 # 매번 환경변수로 넘기지 않도록 ios/asc.env.local 이 있으면 읽는다(*.local 은 gitignore 대상).
-#   ASC_KEY_ID=49JM9DT87K
+#   ASC_KEY_ID=7W7TPXLDH7
 #   ASC_ISSUER_ID=<issuer-uuid>
 # 명령줄에서 넘긴 환경변수가 있으면 그쪽이 우선한다.
 ASC_LOCAL="$ROOT/ios/asc.env.local"
@@ -116,7 +116,7 @@ if [[ -n "$ASC_KEY_ID" && -n "$ASC_ISSUER_ID" && -n "$ASC_KEY_PATH" ]]; then
   echo ">>> App Store Connect API 키 사용 (keyID=$ASC_KEY_ID)"
 elif [[ $DO_UPLOAD -eq 1 ]]; then
   echo ">>> [ERROR] --upload 에는 ASC_KEY_ID / ASC_ISSUER_ID 가 필요합니다." >&2
-  echo "    예) ASC_KEY_ID=49JM9DT87K ASC_ISSUER_ID=<issuer-uuid> ./ios/archive.sh --upload" >&2
+  echo "    예) ASC_KEY_ID=7W7TPXLDH7 ASC_ISSUER_ID=<issuer-uuid> ./ios/archive.sh --upload" >&2
   exit 1
 else
   echo ">>> ASC 키 없음 → Xcode 에 로그인된 계정으로 서명합니다."
@@ -133,7 +133,9 @@ fi
 
 # ── 0-1) 업로드 전 점검 — 몇 분 걸리는 빌드를 하기 전에 막는다 ────────────────
 # GoogleService-Info.plist 는 gitignore 라 예전 앱 파일이 남아 있어도 빌드는 성공하고, 푸시만 조용히 안 된다.
-APP_ID="$(node -p "require('./capacitor.config.prod.json').appId")"
+# capacitor.config 의 appId 는 안드로이드 이름이라 iOS 번들 ID 와 다르다 → Xcode 프로젝트에서 읽는다.
+APP_ID="$(sed -nE 's/.*PRODUCT_BUNDLE_IDENTIFIER = "?([^";]+)"?;.*/\1/p' "$ROOT/ios/App/App.xcodeproj/project.pbxproj" | head -1)"
+[[ -n "$APP_ID" ]] || { echo ">>> [ERROR] Xcode 프로젝트에서 번들 ID 를 찾지 못했습니다." >&2; exit 1; }
 FIREBASE_PLIST="$ROOT/ios/App/App/GoogleService-Info.plist"
 FIREBASE_ID="파일 없음"
 [[ -f "$FIREBASE_PLIST" ]] && FIREBASE_ID="$(/usr/libexec/PlistBuddy -c 'Print :BUNDLE_ID' "$FIREBASE_PLIST")"
@@ -194,8 +196,18 @@ xcodebuild \
   -destination 'generic/platform=iOS' \
   -archivePath "$ARCHIVE" \
   "${VERSION_ARGS[@]}" \
-  ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} \
+  CODE_SIGNING_ALLOWED=NO \
   clean archive
+
+# 자동 서명 archive 는 개발용 프로파일을 만드는데, 팀에 등록된 기기가 없으면 실패한다(2026-12-26 새 팀 XQ4FHT4N2Y).
+# 앱스토어 배포에는 개발용 서명이 필요 없으므로 서명 없이 archive 하고, 권한(푸시·Apple 로그인)만 임시 서명에 담는다.
+# 4) export 가 배포용 인증서로 다시 서명하면서 이 권한을 이어받는다. 이 단계를 빼면 ipa 에서 권한이 조용히 빠진다.
+ARCHIVED_APP="$ARCHIVE/Products/Applications/App.app"
+for fw in "$ARCHIVED_APP"/Frameworks/*.framework; do
+  [[ -d "$fw" ]] || continue
+  codesign -v "$fw" 2>/dev/null || codesign --force --sign - "$fw"
+done
+codesign --force --sign - --entitlements "$ROOT/ios/App/App/App.entitlements" "$ARCHIVED_APP"
 
 # ── 3) ExportOptions.plist 생성 ──────────────────────────────────────────────
 # 파일로 커밋하지 않고 매번 생성한다 — destination(export/upload) 이 옵션에 따라
