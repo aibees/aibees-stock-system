@@ -84,6 +84,17 @@
       "port": 19014
     },
     {
+      "name": "secret-static",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--prefix",
+        "secret-static-vue"
+      ],
+      "port": 19015
+    },
+    {
       "name": "api",
       "runtimeExecutable": "sh",
       "runtimeArgs": [
