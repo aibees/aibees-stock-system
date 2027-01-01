@@ -44,6 +44,9 @@ from typing import Optional
 
 log = logging.getLogger("trade_worker.wallet")
 
+# user_id → 마지막으로 로그에 남긴 (매수가능, 예수금)
+_last_logged_cash: dict = {}
+
 
 def _stock_snapshot(broker, repo, user_id):
     """실제 보유종목을 user_holdings 에 갱신하고 (평가금액 합계, holdings 목록) 반환.
@@ -326,8 +329,13 @@ def reconcile_wallet(broker, repo, user_id: int,
     total = (asset_cash + stock_amount) if stock_amount is not None else None
     repo.set_wallet_snapshot(user_id, cash=cash, stock_amount=stock_amount, total_asset=total,
                              deposit=deposit)
-    log.info("[%s] user_wallet ← 매수가능 %s · 예수금 %s · 보유평가 %s · 총자산 %s (실제조회=%s,sync=%s)",
-             tag, cash, deposit, stock_amount, total, actual is not None, sync)
+    # 주기 폴링은 현금이 바뀐 때만 INFO — 매번 찍으면(운영 10초 주기) 유저당 하루 4,000줄이 넘는다.
+    #   보유평가·총자산은 시세 따라 늘 변하므로 비교 대상에서 뺀다.
+    changed = _last_logged_cash.get(user_id) != (cash, deposit)
+    _last_logged_cash[user_id] = (cash, deposit)
+    level = logging.INFO if (tag != "poll" or changed) else logging.DEBUG
+    log.log(level, "[%s] user_wallet ← 매수가능 %s · 예수금 %s · 보유평가 %s · 총자산 %s (실제조회=%s,sync=%s)",
+            tag, cash, deposit, stock_amount, total, actual is not None, sync)
 
     _sync_tracked_qty(repo, user_id, sell_executor, holdings)        # 기존 편입 종목 수량 보정
     _close_vanished_positions(repo, user_id, sell_executor, holdings, broker)  # 계좌에서 사라진 포지션 종료

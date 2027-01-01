@@ -24,18 +24,19 @@ from decimal import Decimal
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
-from apscheduler.triggers.interval import IntervalTrigger
 from pytz import timezone
 
 from app.ext_services.kis.KisEngine import KisEngine
 from app.trade_worker import config
 from app.trade_worker.broker import Broker
 from app.trade_worker.modes.reco import RecoBuyExecutor, RecoSellExecutor
+from app.trade_worker.kis_timeout import apply_query_timeout
 from app.trade_worker.manual_buy import ManualBuyExecutor
 from app.trade_worker.notifier import Notifier
 from app.trade_worker.position_strategy import SellStrategy, UnsupportedModeError
 from app.trade_worker.repository import Repository
 from app.trade_worker.wallet_sync import reconcile_wallet
+from app.trade_worker.weekday_trigger import WeekdayIntervalTrigger
 
 _KST = timezone("Asia/Seoul")
 
@@ -139,12 +140,6 @@ def _boot_balance_check(cfg, broker, repo):
                      deposit, stock_amount, total_asset)
         except Exception as e:  # noqa: BLE001
             log.warning("[부팅] user_wallet 스냅샷 갱신 실패: %s", e)
-        try:
-            repo.insert_worker_log(cfg.user_id, "boot", "INFO",
-                                   f"매수가능={cash} 예수금={deposit} "
-                                   f"보유평가={stock_amount} 총자산={total_asset}")
-        except Exception:  # noqa: BLE001
-            pass
 
 
 def _reconcile_positions(cfg, broker, repo):
@@ -195,15 +190,7 @@ def _reconcile_positions(cfg, broker, repo):
             log.warning("[대조] %s 외부청산 추정가 조회 실패 → pnl 미기록: %s", code, e)
             est_px = None
         repo.close_position(cfg.user_id, code, est_px, None, "EXTERNAL_CLOSED")
-        log.warning("[대조] %s 실제 미보유 → 포지션 종료(외부청산)", code)
-        # worker 로그(DB)에도 남긴다 — 운영자가 보는 곳은 trade_worker_log 다.
-        # 여기 안 남기면 "왜 포지션이 사라졌나"를 컨테이너 stdout 에서만 찾아야 한다.
-        try:
-            repo.insert_worker_log(
-                cfg.user_id, "sell", "WARN",
-                f"[대조] {code} 계좌 실보유 없음 → 포지션 종료(EXTERNAL_CLOSED) · 타채널 수기매도 추정")
-        except Exception:  # noqa: BLE001
-            pass
+        log.warning("[대조] %s 실제 미보유 → 포지션 종료(외부청산) · 타채널 수기매도 추정", code)
 
     # 3) 흡수하지 않은 계좌 보유(수동매수) 는 감시 대상이 아님을 명시적으로 남긴다
     untracked = held.keys() - holding.keys()
@@ -219,6 +206,7 @@ def main():
 
     # 2. USER KIS 세션 (KIS_USER_ID → keyLoader → DB key). 실전 전용.
     engine = KisEngine(user_id=cfg.user_id)
+    apply_query_timeout(engine.kis)   # 조회만. 주문·취소에는 걸지 않는다(중복 주문 방지)
 
     # 3. Create Broker Instance
     broker = Broker(engine.kis) # engine.kis = pyKis
@@ -243,7 +231,6 @@ def main():
         log.error("[main] %s → worker 를 시작하지 않습니다. "
                   "화면에서 구현된 모드로 되돌리거나 해당 전략을 구현하세요.", e)
         try:
-            repo.insert_worker_log(cfg.user_id, "boot", "ERROR", f"미구현 모드로 기동 중단: {e}")
             notifier.send(f"[worker 기동 중단] 운용모드 {e.mode} 미구현",
                           f"⚠️ 운용모드 <b>{e.mode}</b> 의 전략이 구현되지 않아 worker 를 시작하지 못했습니다.\n"
                           f"자동매매가 동작하지 않습니다. 화면에서 모드를 되돌려 주세요.")
@@ -257,7 +244,6 @@ def main():
     if strategy.halted:
         log.warning("[main] 매매정지(HALT) 상태로 기동 — 신규 매수 없이 보유분 매도 감시만 수행")
         try:
-            repo.insert_worker_log(cfg.user_id, "boot", "INFO", "매매정지(HALT) 상태로 기동 — 신규 매수 정지, 보유분 매도 감시")
             notifier.send("[worker 기동] 매매정지(HALT)",
                           "⏸ 매매정지 상태로 worker 가 시작됐습니다.\n"
                           "신규 매수는 하지 않고, 보유 종목의 손절·익절·트레일링 매도만 계속합니다.")
@@ -359,9 +345,9 @@ def main():
     #   따라서 여기서 생략하면 CronTrigger 는 get_localzone() = 컨테이너 TZ(UTC) 로 떨어져
     #   09:00 이 09:00 UTC(=18:00 KST) 로 돌아 "장운영시간이 아닙니다"(KIOK0320) 가 난다.
     scheduler.add_job(_open_routine,
-                      CronTrigger(hour=cfg.buy_hour, minute=cfg.buy_minute, timezone=_KST),
+                      CronTrigger(day_of_week="mon-fri", hour=cfg.buy_hour, minute=cfg.buy_minute, timezone=_KST),
                       id="open_routine", max_instances=1)
-    log.info("개장 루틴 등록: 매일 %02d:%02d (KST) · 주말/휴장일 skip",
+    log.info("개장 루틴 등록: 평일 %02d:%02d (KST) · 휴장일 skip",
              cfg.buy_hour, cfg.buy_minute)
 
     # ── NXT 프리마켓 선매수 라운드 (08:00) ──────────────────────────
@@ -388,10 +374,10 @@ def main():
 
     if cfg.nxt_premarket:
         scheduler.add_job(_premarket_routine,
-                          CronTrigger(hour=cfg.nxt_buy_hour, minute=cfg.nxt_buy_minute,
+                          CronTrigger(day_of_week="mon-fri", hour=cfg.nxt_buy_hour, minute=cfg.nxt_buy_minute,
                                       timezone=_KST),
                           id="premarket_routine", max_instances=1)
-        log.info("NXT 프리마켓 매수 등록: 매일 %02d:%02d (KST) · 지정가(전일종가+%s%%) · 1위가 NXT 대상일 때만",
+        log.info("NXT 프리마켓 매수 등록: 평일 %02d:%02d (KST) · 지정가(전일종가+%s%%) · 1위가 NXT 대상일 때만",
                  cfg.nxt_buy_hour, cfg.nxt_buy_minute, cfg.nxt_limit_slip_pct)
     else:
         log.info("NXT 프리마켓 매수 비활성(NXT_PREMARKET=false)")
@@ -420,12 +406,12 @@ def main():
             log.exception("고점 flush(%s) 실패: %s", tag, e)
 
     scheduler.add_job(lambda: _flush_peaks("정규장마감(중간저장)"),
-                      CronTrigger(hour=15, minute=31, timezone=_KST),
+                      CronTrigger(day_of_week="mon-fri", hour=15, minute=31, timezone=_KST),
                       id="peak_flush_krx", max_instances=1)
     scheduler.add_job(lambda: _flush_peaks("애프터마켓마감(최종확정)"),
-                      CronTrigger(hour=20, minute=1, timezone=_KST),
+                      CronTrigger(day_of_week="mon-fri", hour=20, minute=1, timezone=_KST),
                       id="peak_flush_nxt", max_instances=1)
-    log.info("고점 flush 등록: 15:31(중간) / 20:01(최종) (KST) · 주말·휴장일 skip")
+    log.info("고점 flush 등록: 15:31(중간) / 20:01(최종) (KST) · 평일만, 휴장일 skip")
 
     # 계좌 예수금·보유종목 주기 갱신 (기본 10초). WALLET_POLL_SEC<=0 이면 비활성.
     #   reconcile_wallet: 실제 KIS 계좌 조회 → user_wallet(예수금·보유평가·총자산) + user_holdings 갱신.
@@ -519,7 +505,7 @@ def main():
             log.warning("[poll] 체결추적 정리 실패: %s", e)
 
     if cfg.wallet_poll_sec > 0:
-        scheduler.add_job(_poll_wallet, IntervalTrigger(seconds=cfg.wallet_poll_sec),
+        scheduler.add_job(_poll_wallet, WeekdayIntervalTrigger(seconds=cfg.wallet_poll_sec, timezone=_KST),
                           id="wallet_poll", max_instances=1, coalesce=True)
         log.info("계좌 주기 갱신 등록: %d초마다", cfg.wallet_poll_sec)
     else:
@@ -544,7 +530,7 @@ def main():
             log.warning("[poll] 설정 반영 실패: %s", e)
 
     if cfg.settings_poll_sec > 0:
-        scheduler.add_job(_poll_settings, IntervalTrigger(seconds=cfg.settings_poll_sec),
+        scheduler.add_job(_poll_settings, WeekdayIntervalTrigger(seconds=cfg.settings_poll_sec, timezone=_KST),
                           id="settings_poll", max_instances=1, coalesce=True)
         log.info("설정 변경 감지 등록: %d초마다", cfg.settings_poll_sec)
     else:
@@ -564,7 +550,7 @@ def main():
         manual_buy.poll(now_kst, lambda: _is_trading_day_cached(now_kst))
 
     if cfg.manual_buy_poll_sec > 0:
-        scheduler.add_job(_poll_manual_buy, IntervalTrigger(seconds=cfg.manual_buy_poll_sec),
+        scheduler.add_job(_poll_manual_buy, WeekdayIntervalTrigger(seconds=cfg.manual_buy_poll_sec, timezone=_KST),
                           id="manual_buy_poll", max_instances=1, coalesce=True)
         log.info("수동 매수 확인 등록: %d초마다", cfg.manual_buy_poll_sec)
 
